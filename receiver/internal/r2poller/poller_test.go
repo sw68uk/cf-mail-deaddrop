@@ -143,3 +143,28 @@ func TestR2PollerDoorbellDebounceCoalescing(t *testing.T) {
 		t.Fatalf("expected 1-2 coalesced syncs from 10 rapid doorbells, got %d", delta)
 	}
 }
+
+func TestR2PollerReplayFailed(t *testing.T) {
+	s3 := newFakeS3()
+	s3.objects["failed/10-a.enc"] = []byte("a")
+	s3.objects["failed/20-b.enc"] = []byte("b")
+	s3.objects["failed/ignore.txt"] = []byte("x")
+
+	p := New(s3, &fakeProcessor{fn: func(_ []byte) pipeline.Result { return pipeline.Result{} }}, time.Hour)
+	n, err := p.ReplayFailed(context.Background())
+	if err != nil || n != 2 {
+		t.Fatalf("ReplayFailed = (%d, %v), want (2, nil)", n, err)
+	}
+	if _, ok := s3.objects["pending/10-a.enc"]; !ok {
+		t.Fatal("expected failed/10-a.enc copied to pending/")
+	}
+	if _, ok := s3.objects["pending/20-b.enc"]; !ok {
+		t.Fatal("expected failed/20-b.enc copied to pending/")
+	}
+	if _, ok := s3.objects["failed/10-a.enc"]; ok {
+		t.Fatal("expected failed/10-a.enc removed after replay copy")
+	}
+	if _, ok := s3.objects["failed/ignore.txt"]; !ok {
+		t.Fatal("non-.enc file in failed/ must be left untouched")
+	}
+}

@@ -46,10 +46,26 @@ func (f *fakeIMAPClient) SelectFolder(_ context.Context, folder string) error {
 	return nil
 }
 
-func (f *fakeIMAPClient) FetchAllPEEK(_ context.Context) ([]MailboxMessage, error) {
+func (f *fakeIMAPClient) ListUIDs(_ context.Context) ([]uint32, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return append([]MailboxMessage(nil), f.folders[f.current]...), nil
+	msgs := f.folders[f.current]
+	uids := make([]uint32, len(msgs))
+	for i, m := range msgs {
+		uids[i] = m.UID
+	}
+	return uids, nil
+}
+
+func (f *fakeIMAPClient) FetchPEEK(_ context.Context, uid uint32) ([]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, m := range f.folders[f.current] {
+		if m.UID == uid {
+			return append([]byte(nil), m.Raw...), nil
+		}
+	}
+	return nil, errors.New("uid not found")
 }
 
 func (f *fakeIMAPClient) MarkRead(_ context.Context, uid uint32) error {
@@ -95,6 +111,7 @@ type mockIMAPProcessor struct {
 	encCalls [][]byte
 	plainCnt int
 	tempErr  bool
+	permErr  bool
 }
 
 func (m *mockIMAPProcessor) ProcessEncrypted(_ context.Context, _ string, rawEnc []byte) pipeline.Result {
@@ -103,6 +120,9 @@ func (m *mockIMAPProcessor) ProcessEncrypted(_ context.Context, _ string, rawEnc
 	m.encCalls = append(m.encCalls, rawEnc)
 	if m.tempErr {
 		return pipeline.Result{TempErr: true, Err: errors.New("451")}
+	}
+	if m.permErr {
+		return pipeline.Result{PermErr: true, Err: errors.New("503 auth required")}
 	}
 	return pipeline.Result{ID: "enc-1", Channel: "imap"}
 }
@@ -229,7 +249,73 @@ func TestIMAPPoliciesAndPostActions(t *testing.T) {
 	if len(client.deleted) != 2 {
 		t.Fatalf("expected UID 1 & 2 deleted, got %v", client.deleted)
 	}
+
+	// 3. Corrupted .enc base64 must NOT fall through to imap-plain or get deleted, AND must emit critical alert
+	var alertKeys []string
+	var alertMu sync.Mutex
+	poller.SetAlertReporter(&fakeAlertReporter{
+		onCritical: func(key, _, _ string) {
+			alertMu.Lock()
+			alertKeys = append(alertKeys, key)
+			alertMu.Unlock()
+		},
+	})
+	client.folders["INBOX"] = []MailboxMessage{
+		{UID: 9, Raw: []byte(
+			"From: relay@example.com\r\n" +
+				"MIME-Version: 1.0\r\n" +
+				"Content-Type: multipart/mixed; boundary=\"B\"\r\n\r\n" +
+				"--B\r\nContent-Type: application/octet-stream; name=\"bad.enc\"\r\n" +
+				"Content-Transfer-Encoding: base64\r\n" +
+				"Content-Disposition: attachment; filename=\"bad.enc\"\r\n\r\n" +
+				"!!!INVALID_BASE64!!!\r\n--B--\r\n",
+		)},
+	}
+	proc.plainCnt = 0
+	client.deleted = nil
+	if _, err := poller.SyncOnce(context.Background()); err != nil {
+		t.Fatalf("SyncOnce 3: %v", err)
+	}
+	if proc.plainCnt != 0 || len(client.deleted) != 0 {
+		t.Fatalf("corrupted .enc must not fall through to plain or delete: plain=%d deleted=%v", proc.plainCnt, client.deleted)
+	}
+	alertMu.Lock()
+	gotBadEncAlert := len(alertKeys) == 1 && alertKeys[0] == "imap-bad-enc:INBOX:9"
+	alertMu.Unlock()
+	if !gotBadEncAlert {
+		t.Fatalf("expected critical alert imap-bad-enc:INBOX:9, got %v", alertKeys)
+	}
+
+	// 4. PermErr (e.g. LMTP 503/550 or decrypt failure) must NEVER mark read, move, or delete
+	client.folders["INBOX"] = []MailboxMessage{
+		{UID: 10, Raw: buildTestEncEmail("relay@example.com", encPayload)},
+	}
+	proc.permErr = true
+	client.markedRead = nil
+	client.deleted = nil
+	client.moved = make(map[uint32]string)
+	if _, err := poller.SyncOnce(context.Background()); err != nil {
+		t.Fatalf("SyncOnce 4: %v", err)
+	}
+	if len(client.markedRead) != 0 || len(client.deleted) != 0 || len(client.moved) != 0 {
+		t.Fatalf("PermErr must NOT apply post-actions (data loss risk): read=%v deleted=%v moved=%v", client.markedRead, client.deleted, client.moved)
+	}
 }
+
+type fakeAlertReporter struct {
+	onCritical func(key, title, detail string)
+}
+
+func (f *fakeAlertReporter) ReportCritical(_ context.Context, key, title, detail string) (bool, error) {
+	if f.onCritical != nil {
+		f.onCritical(key, title, detail)
+	}
+	return true, nil
+}
+func (f *fakeAlertReporter) ReportFailure(_ context.Context, _, _ string) (bool, error) {
+	return false, nil
+}
+func (f *fakeAlertReporter) ReportSuccess(_ string) {}
 
 func TestIMAPIDLEHotReloadAndUnsupportedFallback(t *testing.T) {
 	key := sha256.Sum256([]byte("test-key"))

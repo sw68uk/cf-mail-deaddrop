@@ -33,7 +33,8 @@ type MailboxMessage struct {
 type Client interface {
 	SupportsIDLE() bool
 	SelectFolder(ctx context.Context, folder string) error
-	FetchAllPEEK(ctx context.Context) ([]MailboxMessage, error)
+	ListUIDs(ctx context.Context) ([]uint32, error)
+	FetchPEEK(ctx context.Context, uid uint32) ([]byte, error)
 	MarkRead(ctx context.Context, uid uint32) error
 	DeleteAndExpunge(ctx context.Context, uid uint32) error
 	Move(ctx context.Context, uid uint32, archiveFolder string) error
@@ -56,6 +57,7 @@ type Poller struct {
 	cfgStore  *configstore.ConfigStore
 	processor Processor
 	dialer    Dialer
+	reporter  pipeline.AlertReporter
 
 	idleRefresh time.Duration
 	backoffBase time.Duration
@@ -79,6 +81,11 @@ func New(cfgStore *configstore.ConfigStore, processor Processor, dialer Dialer) 
 		manualCh:    make(chan struct{}, 1),
 		idleState:   IdleStateDisabled,
 	}
+}
+
+// SetAlertReporter attaches an optional AlertReporter for Telegram notifications.
+func (p *Poller) SetAlertReporter(r pipeline.AlertReporter) {
+	p.reporter = r
 }
 
 // TriggerManual schedules an immediate IMAP sync pass.
@@ -287,6 +294,10 @@ func (p *Poller) runIDLELoop(ctx context.Context, cfg configstore.IMAPConfig) {
 			if !sleepCtx(ctx, backoff) {
 				return
 			}
+			backoff *= 2
+			if backoff > maxBackoff {
+				backoff = maxBackoff
+			}
 			continue
 		}
 
@@ -337,12 +348,19 @@ func (p *Poller) SyncOnce(ctx context.Context) (int, error) {
 	if err != nil {
 		p.setLastError(err)
 		log.Printf("imappoller: dial %s:%d failed: %v", cfg.Host, cfg.Port, err)
+		if p.reporter != nil {
+			_, _ = p.reporter.ReportFailure(ctx, "imap", err.Error())
+		}
 		return 0, fmt.Errorf("imappoller: dial: %w", err)
 	}
 	defer client.Close()
 	p.setLastError(nil)
+	if p.reporter != nil {
+		p.reporter.ReportSuccess("imap")
+	}
 
 	processed := 0
+	consecTempErrs := 0
 	for _, folder := range cfg.Folders {
 		if ctx.Err() != nil {
 			return processed, ctx.Err()
@@ -351,32 +369,66 @@ func (p *Poller) SyncOnce(ctx context.Context) (int, error) {
 			log.Printf("imappoller: select folder %q failed: %v", folder, err)
 			continue
 		}
-		msgs, err := client.FetchAllPEEK(ctx)
+		uids, err := client.ListUIDs(ctx)
 		if err != nil {
-			log.Printf("imappoller: fetch folder %q failed: %v", folder, err)
+			log.Printf("imappoller: list UIDs in folder %q failed: %v", folder, err)
 			continue
 		}
 
-		for _, m := range msgs {
+		for _, uid := range uids {
 			if ctx.Err() != nil {
 				return processed, ctx.Err()
 			}
-			if !matchesMessageSender(m.Raw, cfg.AllowedSenders) {
+			raw, err := client.FetchPEEK(ctx, uid)
+			if err != nil {
+				log.Printf("imappoller: fetch uid=%d in folder %q failed: %v", uid, folder, err)
+				continue
+			}
+			if !matchesMessageSender(raw, cfg.AllowedSenders) {
 				continue
 			}
 
-			encs, _ := ExtractEncAttachments(m.Raw)
+			encs, encErr := ExtractEncAttachments(raw)
+			if encErr != nil {
+				// Never fall through to imap-plain or delete when a .enc attachment failed decoding.
+				log.Printf("imappoller: extract .enc attachment failed folder=%q uid=%d: %v", folder, uid, encErr)
+				if p.reporter != nil {
+					_, _ = p.reporter.ReportCritical(
+						ctx,
+						fmt.Sprintf("imap-bad-enc:%s:%d", folder, uid),
+						"IMAP .enc 附件解析/解码失败",
+						fmt.Sprintf("folder=%s uid=%d err=%v", folder, uid, encErr),
+					)
+				}
+				continue
+			}
 			if len(encs) > 0 {
-				allSettled := true
+				allDelivered := true
+				var lastTempErr error
 				for _, enc := range encs {
 					res := p.processor.ProcessEncrypted(ctx, pipeline.ChannelIMAP, enc)
 					processed++
-					if res.TempErr {
-						allSettled = false
+					// Never mark read, move, or delete unless EVERY attachment was
+					// actually delivered (or confirmed duplicate in SQLite).
+					// Keeping PermErr messages untouched prevents silent data loss
+					// during server misconfigurations (e.g. LMTP 503/550 or wrong key).
+					if res.Err != nil && !res.Duplicate {
+						allDelivered = false
+						if res.TempErr {
+							lastTempErr = res.Err
+						}
+					} else {
+						consecTempErrs = 0
 					}
 				}
-				if allSettled {
-					p.applyPostActions(ctx, client, m.UID, cfg)
+				if allDelivered {
+					p.applyPostActions(ctx, client, uid, cfg)
+				} else if lastTempErr != nil {
+					consecTempErrs++
+					if consecTempErrs >= 3 {
+						log.Printf("imappoller: aborting batch after %d consecutive transient errors (will retry next cycle)", consecTempErrs)
+						return processed, lastTempErr
+					}
 				}
 				continue
 			}
@@ -385,10 +437,17 @@ func (p *Poller) SyncOnce(ctx context.Context) (int, error) {
 			if !cfg.FetchPlainEmails {
 				continue
 			}
-			res := p.processor.ProcessPlain(ctx, m.Raw, cfg.PlainFallbackTo)
+			res := p.processor.ProcessPlain(ctx, raw, cfg.PlainFallbackTo)
 			processed++
-			if !res.TempErr {
-				p.applyPostActions(ctx, client, m.UID, cfg)
+			if res.Err == nil || res.Duplicate {
+				consecTempErrs = 0
+				p.applyPostActions(ctx, client, uid, cfg)
+			} else if res.TempErr {
+				consecTempErrs++
+				if consecTempErrs >= 3 {
+					log.Printf("imappoller: aborting batch after %d consecutive transient errors (will retry next cycle)", consecTempErrs)
+					return processed, res.Err
+				}
 			}
 		}
 	}
@@ -399,6 +458,9 @@ func (p *Poller) applyPostActions(ctx context.Context, client Client, uid uint32
 	if cfg.MarkRead {
 		if err := client.MarkRead(ctx, uid); err != nil {
 			log.Printf("imappoller: mark read uid=%d failed: %v", uid, err)
+			if p.reporter != nil {
+				_, _ = p.reporter.ReportCritical(ctx, fmt.Sprintf("imap-mark-read:%d", uid), "IMAP 标记已读失败", fmt.Sprintf("uid=%d err=%v", uid, err))
+			}
 		}
 	}
 	switch cfg.PostAction {
@@ -407,10 +469,16 @@ func (p *Poller) applyPostActions(ctx context.Context, client Client, uid uint32
 	case configstore.PostActionDelete:
 		if err := client.DeleteAndExpunge(ctx, uid); err != nil {
 			log.Printf("imappoller: delete uid=%d failed: %v", uid, err)
+			if p.reporter != nil {
+				_, _ = p.reporter.ReportCritical(ctx, fmt.Sprintf("imap-delete:%d", uid), "IMAP 删除邮件失败", fmt.Sprintf("uid=%d err=%v", uid, err))
+			}
 		}
 	case configstore.PostActionMove:
 		if err := client.Move(ctx, uid, cfg.ArchiveFolder); err != nil {
 			log.Printf("imappoller: move uid=%d to %q failed: %v", uid, cfg.ArchiveFolder, err)
+			if p.reporter != nil {
+				_, _ = p.reporter.ReportCritical(ctx, fmt.Sprintf("imap-archive:%d", uid), "IMAP 归档邮件失败", fmt.Sprintf("uid=%d folder=%s err=%v", uid, cfg.ArchiveFolder, err))
+			}
 		}
 	}
 }

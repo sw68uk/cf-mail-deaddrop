@@ -24,6 +24,9 @@ data/
 AGENTS.md
 docs/implementation/
 
+# Local real-mail integration test workspace (NEVER commit real exports)
+tests/stalwart-e2e/.work/
+
 # Node / Worker build artifacts
 node_modules/
 worker/node_modules/

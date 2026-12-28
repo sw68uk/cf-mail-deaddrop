@@ -196,6 +196,17 @@ async function triggerSync(channel) {
   }
 }
 
+async function replayR2Failed() {
+  if (!confirm("确认将 R2 failed/ 中的所有 .enc 对象移回 pending/ 并立即重试投递吗？")) return;
+  try {
+    const r = await api("/api/r2/replay-failed", { method: "POST" });
+    alert(`已重放 ${r.replayed || 0} 封对象回 pending/，并已触发 R2 同步。`);
+    await refreshAll();
+  } catch (e) {
+    alert("重放失败：" + e.message);
+  }
+}
+
 async function loadTelegramConfig() {
   const d = await api("/api/config/telegram");
   const c = d.config || {};

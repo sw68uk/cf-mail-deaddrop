@@ -119,3 +119,27 @@ func TestDeliverErrorClassification(t *testing.T) {
 		}
 	})
 }
+
+func TestDotStuffAndSanitizeAddrAndMultilineMismatch(t *testing.T) {
+	// Bare CR/LF smuggling defense + leading dot
+	in := []byte(".start\nbare-lf\r.\r\nbare-cr-end\r")
+	got := string(dotStuff(in))
+	want := "..start\r\nbare-lf\r\n..\r\nbare-cr-end\r\n"
+	if got != want {
+		t.Fatalf("dotStuff mismatch:\ngot:  %q\nwant: %q", got, want)
+	}
+
+	// Display-name address extraction & bounce <>
+	if got := sanitizeAddr(`Alice <alice@example.com>`); got != "alice@example.com" {
+		t.Fatalf("sanitizeAddr display name = %q", got)
+	}
+	if got := sanitizeAddr("<>"); got != "" {
+		t.Fatalf("sanitizeAddr bounce = %q", got)
+	}
+
+	// Multiline status code mismatch rejected
+	br := bufio.NewReader(strings.NewReader("250-first\r\n450 mismatch\r\n"))
+	if _, _, err := readResponse(br); err == nil {
+		t.Fatal("expected error for mismatched multiline status codes")
+	}
+}

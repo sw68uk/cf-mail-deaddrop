@@ -46,6 +46,18 @@ func getenvInt(key string, def int) int {
 	return n
 }
 
+func getenvNonNegInt(key string, def int) int {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return def
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 {
+		return def
+	}
+	return n
+}
+
 func getenvDuration(key string, def time.Duration) time.Duration {
 	v := strings.TrimSpace(os.Getenv(key))
 	if v == "" {
@@ -65,6 +77,8 @@ func main() {
 	adminAddr := getenvDefault("ADMIN_ADDR", ":8080")
 	lmtpHost := getenvDefault("LMTP_HOST", "127.0.0.1")
 	lmtpPort := getenvInt("LMTP_PORT", 24)
+	lmtpLHLO := getenvDefault("LMTP_LHLO_HOST", "cf-mail-deaddrop.local")
+	lmtpMinIntervalMS := getenvNonNegInt("LMTP_MIN_INTERVAL_MS", 100)
 	r2PollInterval := getenvDuration("R2_POLL_INTERVAL", 15*time.Minute)
 	retentionDays := getenvInt("RETENTION_DAYS", 14)
 
@@ -126,8 +140,9 @@ func main() {
 		}
 	}()
 
-	// 5. Core LMTP client, notifier, quota monitor & unified pipeline
+	// 5. Core LMTP client, notifier, channel monitor, quota monitor & unified pipeline
 	tgNotifier := notify.NewTelegramNotifier(cfgStore, nil)
+	chanMonitor := notify.NewChannelMonitor(cfgStore, tgNotifier)
 	quotaClient := cfquota.NewClient(os.Getenv("CF_ACCOUNT_ID"), os.Getenv("CF_ANALYTICS_TOKEN"))
 	quotaMonitor := cfquota.NewMonitor(
 		quotaClient,
@@ -138,7 +153,10 @@ func main() {
 	go quotaMonitor.Run(ctx)
 
 	lmtpClient := lmtp.NewClient(lmtpHost, lmtpPort)
+	lmtpClient.Hostname = strings.NewReplacer("\r", "", "\n", "", " ", "").Replace(lmtpLHLO)
 	pipe := pipeline.New(ks.PrivateKey(), stateStore, lmtpClient)
+	pipe.SetMinInterval(time.Duration(lmtpMinIntervalMS) * time.Millisecond)
+	pipe.SetAlertReporter(chanMonitor)
 
 	// 6. R2 primary poller (S3-compatible API)
 	s3Adapter, err := r2poller.NewS3Adapter(ctx, r2poller.S3Config{
@@ -152,10 +170,12 @@ func main() {
 		log.Fatalf("init R2 S3 adapter: %v", err)
 	}
 	r2Poller := r2poller.New(s3Adapter, pipe, r2PollInterval)
+	r2Poller.SetAlertReporter(chanMonitor)
 	go r2Poller.Run(ctx)
 
 	// 7. Fallback IMAP poller (supports live hot-reload & optional RFC 2177 IDLE)
 	imapPoller := imappoller.New(cfgStore, pipe, imappoller.DefaultDialer)
+	imapPoller.SetAlertReporter(chanMonitor)
 	go imapPoller.Run(ctx)
 
 	// 8. Dual-port isolated HTTP servers
@@ -179,6 +199,9 @@ func main() {
 			StaticFS:        web.StaticFS,
 			LastDoorbellAt:  r2Poller.LastDoorbellAt,
 			TriggerR2Sync:   r2Poller.TriggerManual,
+			ReplayR2Failed: func(r *http.Request) (int, error) {
+				return r2Poller.ReplayFailed(r.Context())
+			},
 			TriggerIMAPSync: imapPoller.TriggerManual,
 			IMAPIdleState:   imapPoller.IdleState,
 			ProbeR2: func(r *http.Request) (time.Duration, error) {

@@ -46,6 +46,12 @@ func TestPrependRelayHeadersPreservesDKIMBytes(t *testing.T) {
 	if !bytes.Equal(out[len(expectedPrefix):], orig) {
 		t.Fatal("original email bytes were altered after prepending relay headers")
 	}
+
+	// Header injection via crafted CRLF in uniqueID must be neutralized
+	injected := PrependRelayHeaders(orig, "r2\r\nX-Evil: 1", "id\r\nBcc: evil@x")
+	if !strings.HasPrefix(string(injected), "X-Relay-Channel: r2X-Evil: 1\r\nX-Relay-ID: idBcc: evil@x\r\n") {
+		t.Fatalf("CRLF injection was not stripped: %q", string(injected[:80]))
+	}
 }
 
 func TestPipelineEncryptedDedupAndErrors(t *testing.T) {
