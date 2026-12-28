@@ -1,0 +1,45 @@
+# Secrets & local runtime config
+.env
+.env.*
+!.env.example
+wrangler.toml
+.dev.vars
+.dev.vars.*
+
+# Keys & sensitive receiver state
+*.pem
+*.key
+auth.json
+config.json
+data/
+
+# SQLite databases
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Internal planning & agent rules (excluded from published repository)
+AGENTS.md
+docs/implementation/
+
+# Node / Worker build artifacts
+node_modules/
+worker/node_modules/
+worker/dist/
+.wrangler/
+
+# Go build artifacts
+receiver/receiver
+receiver/dist/
+bin/
+coverage.out
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.idea/
+.vscode/

@@ -1,0 +1,280 @@
+async function api(url, opts = {}) {
+  const res = await fetch(url, {
+    headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+    ...opts,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
+}
+
+function badge(ok, text) {
+  return `<span class="badge ${ok ? "ok" : "err"}">${text}</span>`;
+}
+
+function copyText(text) {
+  if (!navigator.clipboard) {
+    prompt("复制内容：", text);
+    return;
+  }
+  navigator.clipboard.writeText(text).then(() => alert("已复制"));
+}
+
+async function loadOverview() {
+  const d = await api("/api/overview");
+  const stats = d.stats || {};
+  document.getElementById("stat-r2").textContent = (stats.r2 && stats.r2.delivered) || 0;
+  document.getElementById("stat-imap").textContent = (stats.imap && stats.imap.delivered) || 0;
+  document.getElementById("stat-plain").textContent = (stats["imap-plain"] && stats["imap-plain"].delivered) || 0;
+  document.getElementById("last-doorbell").textContent = d.last_doorbell_at || "尚未收到";
+  document.getElementById("pub-pem").value = d.public_key_pem || "";
+  if (d.auth) {
+    document.getElementById("auth-user").textContent = d.auth.admin_user;
+    document.getElementById("wake-updated").textContent = d.auth.wake_secret_updated_at || "-";
+  }
+  updateIdleBadge(d.imap_idle_state || "disabled");
+  document.getElementById("recent-body").innerHTML = (d.recent || [])
+    .map(
+      (r) =>
+        `<tr><td>${new Date(r.created_at).toLocaleString()}</td><td>${r.channel}</td><td>${badge(r.status === "delivered", r.status)}</td><td>${r.latency_ms}</td><td>${r.id}</td><td>${r.error || ""}</td></tr>`,
+    )
+    .join("");
+}
+
+function updateIdleBadge(state) {
+  const el = document.getElementById("idle-badge");
+  el.textContent = `IDLE: ${state}`;
+  el.className = "badge " + (state === "connected" ? "ok" : state === "unsupported" || state === "reconnecting" ? "warn" : "");
+}
+
+async function loadDiagnostics() {
+  const d = await api("/api/diagnostics");
+  const lines = [
+    `R2: ${badge(d.r2.ok, d.r2.ok ? `OK (${d.r2.latency_ms}ms)` : d.r2.error || "FAIL")}`,
+    `LMTP: ${badge(d.lmtp.ok, d.lmtp.ok ? `OK (${d.lmtp.latency_ms}ms)` : d.lmtp.error || "FAIL")}`,
+    `IMAP: ${!d.imap.enabled ? '<span class="badge">未启用</span>' : badge(d.imap.ok, d.imap.ok ? `OK (${d.imap.latency_ms}ms)` : d.imap.error || "FAIL")}`,
+  ];
+  document.getElementById("diag-list").innerHTML = lines.join("<br/>");
+}
+
+async function loadWorkerStats() {
+  try {
+    const d = await api("/api/worker/stats");
+    if (d.configured === false) {
+      document.getElementById("worker-status").textContent = "未配置 WORKER_API_URL / WORKER_API_TOKEN";
+      document.getElementById("btn-probe-worker").disabled = true;
+      return;
+    }
+    document.getElementById("btn-probe-worker").disabled = false;
+    const c = d.counts || {};
+    const db = d.last_doorbell ? `${d.last_doorbell.mode || "?"} / ${d.last_doorbell.status || d.last_doorbell.error || "-"} (${d.last_doorbell.latency_ms}ms)` : "无";
+    document.getElementById("worker-status").innerHTML =
+      `Pending: <strong>${c.pending ?? 0}</strong> | Relayed: <strong>${c.relayed ?? 0}</strong> | Failed: <strong>${c.failed ?? 0}</strong><br/>最近门铃: ${db}`;
+  } catch (e) {
+    document.getElementById("worker-status").textContent = "拉取失败: " + e.message;
+  }
+}
+
+async function probeWorker() {
+  const out = document.getElementById("worker-probe-out");
+  out.classList.remove("hidden");
+  out.textContent = "探测中...";
+  try {
+    const d = await api("/api/worker/probe-doorbell", { method: "POST" });
+    out.textContent = JSON.stringify(d, null, 2);
+  } catch (e) {
+    out.textContent = e.message;
+  }
+}
+
+async function loadIMAPConfig() {
+  const d = await api("/api/config/imap");
+  const c = d.config || {};
+  document.getElementById("imap-enabled").checked = !!c.enabled;
+  document.getElementById("imap-idle").checked = !!c.idle_enabled;
+  document.getElementById("imap-plain").checked = !!c.fetch_plain_emails;
+  document.getElementById("imap-mark-read").checked = c.mark_read !== false;
+  document.getElementById("imap-host").value = c.host || "";
+  document.getElementById("imap-port").value = c.port || 993;
+  document.getElementById("imap-user").value = c.username || "";
+  document.getElementById("imap-pass").value = "";
+  document.getElementById("imap-pass-hint").textContent = c.has_password ? "(已配置)" : "(未配置)";
+  document.getElementById("imap-interval").value = c.poll_interval_seconds || 60;
+  document.getElementById("imap-folders").value = (c.folders || []).join(",");
+  document.getElementById("imap-senders").value = c.allowed_senders || "";
+  document.getElementById("imap-plain-to").value = c.plain_fallback_to || "";
+  document.getElementById("imap-action").value = c.post_action || "delete";
+  document.getElementById("imap-archive").value = c.archive_folder || "Archive";
+  updateIdleBadge(d.idle_state || "disabled");
+}
+
+function collectIMAPForm() {
+  return {
+    enabled: document.getElementById("imap-enabled").checked,
+    idle_enabled: document.getElementById("imap-idle").checked,
+    fetch_plain_emails: document.getElementById("imap-plain").checked,
+    mark_read: document.getElementById("imap-mark-read").checked,
+    host: document.getElementById("imap-host").value.trim(),
+    port: Number(document.getElementById("imap-port").value) || 993,
+    username: document.getElementById("imap-user").value.trim(),
+    password: document.getElementById("imap-pass").value,
+    poll_interval_seconds: Number(document.getElementById("imap-interval").value) || 60,
+    folders: document.getElementById("imap-folders").value.split(",").map((s) => s.trim()).filter(Boolean),
+    allowed_senders: document.getElementById("imap-senders").value.trim(),
+    plain_fallback_to: document.getElementById("imap-plain-to").value.trim(),
+    post_action: document.getElementById("imap-action").value,
+    archive_folder: document.getElementById("imap-archive").value.trim(),
+  };
+}
+
+async function saveIMAP(ev) {
+  ev.preventDefault();
+  const msg = document.getElementById("imap-msg");
+  try {
+    await api("/api/config/imap", { method: "PUT", body: JSON.stringify(collectIMAPForm()) });
+    msg.textContent = "已保存并实时生效。";
+    await loadIMAPConfig();
+  } catch (e) {
+    msg.textContent = "保存失败：" + e.message;
+  }
+}
+
+async function testIMAP() {
+  const msg = document.getElementById("imap-msg");
+  msg.textContent = "正在测试 IMAP 连接...";
+  try {
+    const r = await api("/api/config/imap/test", { method: "POST", body: JSON.stringify(collectIMAPForm()) });
+    msg.textContent = r.ok ? `连接成功（${r.latency_ms}ms）` : `连接失败：${r.error}`;
+  } catch (e) {
+    msg.textContent = "测试请求失败：" + e.message;
+  }
+}
+
+async function updateAdmin(ev) {
+  ev.preventDefault();
+  try {
+    await api("/api/auth/admin", {
+      method: "POST",
+      body: JSON.stringify({
+        current_password: document.getElementById("adm-cur").value,
+        new_username: document.getElementById("adm-user").value,
+        new_password: document.getElementById("adm-new").value,
+      }),
+    });
+    alert("管理员凭证已更新并生效。");
+    document.getElementById("adm-cur").value = "";
+    document.getElementById("adm-new").value = "";
+    await loadOverview();
+  } catch (e) {
+    alert("更新失败：" + e.message);
+  }
+}
+
+async function regenWake(ev) {
+  ev.preventDefault();
+  if (!confirm("确认重新生成 X-Wake-Secret？旧密钥将立即失效！")) return;
+  try {
+    const r = await api("/api/auth/wake-secret/regenerate", {
+      method: "POST",
+      body: JSON.stringify({ current_password: document.getElementById("wake-cur").value }),
+    });
+    document.getElementById("wake-cur").value = "";
+    document.getElementById("wake-once-val").textContent = r.wake_secret;
+    document.getElementById("wake-once-box").classList.remove("hidden");
+    await loadOverview();
+  } catch (e) {
+    alert("重置失败：" + e.message);
+  }
+}
+
+async function triggerSync(channel) {
+  try {
+    await api(`/api/sync/${channel}`, { method: "POST" });
+    alert(`已触发 ${channel.toUpperCase()} 同步`);
+  } catch (e) {
+    alert("触发失败：" + e.message);
+  }
+}
+
+async function loadTelegramConfig() {
+  const d = await api("/api/config/telegram");
+  const c = d.config || {};
+  document.getElementById("tg-enabled").checked = !!c.enabled;
+  document.getElementById("tg-chat-id").value = c.chat_id || "";
+  document.getElementById("tg-token").value = "";
+  document.getElementById("tg-token-hint").textContent = c.has_bot_token ? "(已配置)" : "(未配置)";
+  document.getElementById("tg-api-base").value = c.api_base_url || "https://api.telegram.org";
+  document.getElementById("tg-cooldown").value = c.cooldown_minutes || 30;
+  document.getElementById("tg-down-min").value = c.channel_down_minutes || 30;
+}
+
+function collectTelegramForm() {
+  return {
+    enabled: document.getElementById("tg-enabled").checked,
+    bot_token: document.getElementById("tg-token").value,
+    chat_id: document.getElementById("tg-chat-id").value.trim(),
+    api_base_url: document.getElementById("tg-api-base").value.trim(),
+    cooldown_minutes: Number(document.getElementById("tg-cooldown").value) || 30,
+    channel_down_minutes: Number(document.getElementById("tg-down-min").value) || 30,
+  };
+}
+
+async function saveTelegram(ev) {
+  ev.preventDefault();
+  const msg = document.getElementById("tg-msg");
+  try {
+    await api("/api/config/telegram", { method: "PUT", body: JSON.stringify(collectTelegramForm()) });
+    msg.textContent = "已保存并实时生效。";
+    await loadTelegramConfig();
+  } catch (e) {
+    msg.textContent = "保存失败：" + e.message;
+  }
+}
+
+async function testTelegram() {
+  const msg = document.getElementById("tg-msg");
+  msg.textContent = "正在发送测试消息...";
+  try {
+    const r = await api("/api/config/telegram/test", { method: "POST", body: JSON.stringify(collectTelegramForm()) });
+    msg.textContent = r.ok ? "测试消息已发送！" : `发送失败：${r.error}`;
+  } catch (e) {
+    msg.textContent = "测试请求失败：" + e.message;
+  }
+}
+
+const QUOTA_LABELS = {
+  workers_requests_daily: "Workers 今日请求",
+  r2_storage_bytes: "R2 当前存储 (Bytes)",
+  r2_class_a_ops_monthly: "R2 Class A 操作 (本月)",
+  r2_class_b_ops_monthly: "R2 Class B 操作 (本月)",
+};
+
+async function loadCFQuota() {
+  const el = document.getElementById("cf-quota-body");
+  try {
+    const d = await api("/api/cf/quota");
+    if (!d.configured) {
+      el.textContent = "未配置 CF_ACCOUNT_ID / CF_ANALYTICS_TOKEN（可选）。";
+      return;
+    }
+    if (d.error) {
+      el.textContent = "采集失败：" + d.error;
+      return;
+    }
+    el.innerHTML = (d.metrics || [])
+      .map((m) => {
+        const pct = Math.min(100, Math.max(0, m.percent || 0));
+        const cls = pct >= 90 ? "err" : pct >= 80 ? "warn" : "";
+        return `<div class="quota-item"><div style="display:flex;justify-content:space-between;font-size:0.82rem;"><span>${QUOTA_LABELS[m.name] || m.name}</span><span>${m.used.toLocaleString()} / ${m.limit.toLocaleString()} (${(m.percent || 0).toFixed(1)}%)</span></div><div class="progress"><div class="progress-bar ${cls}" style="width:${pct.toFixed(1)}%"></div></div></div>`;
+      })
+      .join("") + `<div class="muted">更新时间：${d.updated_at || "-"}</div>`;
+  } catch (e) {
+    el.textContent = "拉取失败：" + e.message;
+  }
+}
+
+async function refreshAll() {
+  await Promise.allSettled([loadOverview(), loadDiagnostics(), loadWorkerStats(), loadCFQuota(), loadIMAPConfig(), loadTelegramConfig()]);
+}
+
+refreshAll();

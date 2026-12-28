@@ -1,0 +1,46 @@
+# Copy to wrangler.toml and replace placeholder values before deploying.
+name = "cf-mail-deaddrop-worker"
+main = "worker/src/index.ts"
+compatibility_date = "2025-01-01"
+
+# R2 bucket for encrypted pending / relayed / failed objects and lightweight status
+[[r2_buckets]]
+binding = "MAIL_BUCKET"
+bucket_name = "mail-deaddrop"
+
+# Cloudflare Email Routing send_email binding for fallback relay and alerts
+[[send_email]]
+name = "FALLBACK_MAIL"
+# Optionally restrict destination_address to your fallback IMAP inbox:
+# destination_address = "fallback@example.com"
+
+# Cron trigger for checking overdue pending objects
+[triggers]
+crons = ["*/15 * * * *"]
+
+# Optional: Cloudflare Workers VPC Service binding.
+# When bound, doorbell requests automatically route through DOORBELL_VPC.fetch();
+# when omitted, requests use public fetch().
+# [[vpc_services]]
+# binding = "DOORBELL_VPC"
+# service_id = "your-vpc-service-id"
+# remote = true
+
+# Non-sensitive runtime variables
+[vars]
+DOORBELL_URL = "https://doorbell.example.com/hook/wake"
+# For VPC mode, point DOORBELL_URL to your private service address, e.g.:
+# DOORBELL_URL = "http://receiver.internal:8787/hook/wake"
+RELAY_FROM = "relay@yourdomain.com"
+FALLBACK_EMAIL = "fallback@example.com"
+FALLBACK_DELAY_MINUTES = "20"
+FALLBACK_MAX_BYTES = "15728640" # 15 MiB
+FALLBACK_BATCH_LIMIT = "5"
+ENABLE_WEB_UI = "false"
+
+# Configure ALL secrets via `wrangler secret put <NAME>`:
+#   wrangler secret put RSA_PUBLIC_KEY_PEM
+#   wrangler secret put WORKER_API_TOKEN
+#   wrangler secret put WAKE_SECRET
+#   wrangler secret put CF_ACCESS_CLIENT_ID      # optional (if Access protects doorbell)
+#   wrangler secret put CF_ACCESS_CLIENT_SECRET  # optional (if Access protects doorbell)
