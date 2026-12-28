@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"sort"
 	"strconv"
@@ -37,7 +38,10 @@ func DefaultDialer(ctx context.Context, cfg configstore.IMAPConfig) (Client, err
 	defer cancel()
 
 	tlsDialer := &tls.Dialer{
-		NetDialer: &net.Dialer{Timeout: defaultIMAPTimeout},
+		NetDialer: &net.Dialer{
+			Timeout:   defaultIMAPTimeout,
+			KeepAlive: 30 * time.Second,
+		},
 		Config: &tls.Config{
 			ServerName: cfg.Host,
 			MinVersion: tls.VersionTLS12,
@@ -60,6 +64,7 @@ func DefaultDialer(ctx context.Context, cfg configstore.IMAPConfig) (Client, err
 		UnilateralDataHandler: &imapclient.UnilateralDataHandler{
 			Mailbox: func(data *imapclient.UnilateralDataMailbox) {
 				if data != nil && data.NumMessages != nil {
+					log.Printf("imappoller: IDLE mailbox update (exists=%d)", *data.NumMessages)
 					select {
 					case existsCh <- struct{}{}:
 					default:

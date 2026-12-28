@@ -20,7 +20,7 @@ const (
 	IdleStateUnsupported  = "unsupported"
 	IdleStateReconnecting = "reconnecting"
 
-	DefaultIdleRefresh = 25 * time.Minute
+	DefaultIdleRefresh = 10 * time.Minute
 )
 
 // MailboxMessage represents a single raw message fetched with BODY.PEEK[].
