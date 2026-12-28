@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; frame-src 'self' blob:; connect-src 'none'; object-src 'none'; base-uri 'none';">
+  <meta name="theme-color" content="#0f172a">
+  <title>cf-mail-deaddrop · 离线解密器</title>
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" type="image/svg+xml" href="./icon.svg">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <img src="./icon.svg" alt="" width="32" height="32">
+      <div>
+        <h1>MRL1 离线邮件解密器</h1>
+        <p class="subtitle">纯浏览器本地 Web Crypto 解密 · <code>connect-src 'none'</code> · 零网络通信</p>
+      </div>
+    </div>
+    <span id="offline-badge" class="badge">离线可用</span>
+  </header>
+
+  <main class="container">
+    <section class="card">
+      <h2>1. 私钥（<code>private.pem</code>）</h2>
+      <p class="hint">支持上传文件或直接粘贴 PKCS#8 PEM 私钥。私钥仅保留在当前页面内存中，不会写入任何本地存储。</p>
+      <div class="row">
+        <label class="file-btn">
+          选择 private.pem
+          <input id="key-file" type="file" accept=".pem,.key,text/plain">
+        </label>
+        <span id="key-file-name" class="muted">未选择文件</span>
+      </div>
+      <textarea id="key-text" rows="5" spellcheck="false" autocomplete="off" placeholder="-----BEGIN PRIVATE KEY-----&#10;...&#10;-----END PRIVATE KEY-----"></textarea>
+    </section>
+
+    <section class="card">
+      <h2>2. 加密邮件（<code>.enc</code>）</h2>
+      <div id="drop-zone" class="drop-zone">
+        <input id="enc-file" type="file" accept=".enc,application/octet-stream">
+        <p id="enc-label">点击选择或拖拽 <code>.enc</code> 文件到这里</p>
+      </div>
+      <div class="actions">
+        <button id="decrypt-btn" class="primary" type="button">本地解密并渲染</button>
+        <button id="clear-btn" class="secondary" type="button">清空内存与表单</button>
+      </div>
+      <div id="error-box" class="error hidden" role="alert"></div>
+    </section>
+
+    <section id="result-section" class="card hidden">
+      <div class="result-header">
+        <h2>3. 解密结果</h2>
+        <div class="result-actions">
+          <button id="download-eml-btn" class="secondary" type="button">下载 .eml</button>
+        </div>
+      </div>
+
+      <dl class="meta-grid">
+        <div><dt>主题</dt><dd id="meta-subject">-</dd></div>
+        <div><dt>发件人 (Header)</dt><dd id="meta-from">-</dd></div>
+        <div><dt>收件人 (Header)</dt><dd id="meta-to">-</dd></div>
+        <div><dt>日期</dt><dd id="meta-date">-</dd></div>
+        <div><dt>信封 ID</dt><dd id="meta-id" class="mono">-</dd></div>
+        <div><dt>信封 From → To</dt><dd id="meta-envelope" class="mono">-</dd></div>
+      </dl>
+
+      <div id="attachments-box" class="attachments hidden">
+        <h3>附件</h3>
+        <ul id="attachments-list"></ul>
+      </div>
+
+      <div class="tabs">
+        <button class="tab active" data-tab="html" type="button">HTML 渲染（沙箱隔离）</button>
+        <button class="tab" data-tab="text" type="button">纯文本正文</button>
+        <button class="tab" data-tab="raw" type="button">原始 .eml 源码</button>
+      </div>
+
+      <div id="panel-html" class="panel">
+        <iframe id="html-frame" sandbox="" title="Decrypted email preview"></iframe>
+      </div>
+      <div id="panel-text" class="panel hidden">
+        <pre id="text-view"></pre>
+      </div>
+      <div id="panel-raw" class="panel hidden">
+        <pre id="raw-view"></pre>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span>所有加密运算均在本地浏览器通过 Web Crypto API（RSA-OAEP SHA-256 + AES-256-GCM）执行。HTML 预览运行在空权限 <code>sandbox</code> iframe 中，禁止脚本与外部网络加载。</span>
+  </footer>
+
+  <script src="./app.js"></script>
+</body>
+</html>

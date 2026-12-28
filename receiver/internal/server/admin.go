@@ -103,6 +103,13 @@ func (s *AdminServer) routes() {
 
 	if s.deps.StaticFS != nil {
 		fileServer := http.FileServer(http.FS(s.deps.StaticFS))
+		// /decrypt/ is a purely static, zero-backend offline PWA with no secrets
+		// or API access; serve it without auth so PWA installation and Service
+		// Worker caching work cleanly without credential prompts.
+		if decryptSub, err := fs.Sub(s.deps.StaticFS, "decrypt"); err == nil {
+			decryptHandler := http.StripPrefix("/decrypt/", http.FileServer(http.FS(decryptSub)))
+			s.mux.Handle("GET /decrypt/", decryptHandler)
+		}
 		s.mux.HandleFunc("/", s.requireAuthPage(fileServer))
 	}
 }

@@ -101,6 +101,28 @@ All fallback IMAP settings can be updated live in the Receiver Admin UI (no rest
   - **DMARC note**: DMARC still passes when aligned DKIM is present, though messages without DKIM that relied on SPF alignment may score as failing.
   - **Minimal exemption tip**: Inspect only the spam-filter **rule names and scores** on a misclassified message to exempt strictly the rules triggered by internal-IP relay delivery.
 
+### Offline Emergency Decryption Tools
+If your local NAS/server is temporarily unreachable, you can decrypt `.enc` files downloaded from R2 or your fallback IMAP mailbox using your backed-up `private.pem`:
+
+1. **Browser Offline PWA (`/decrypt/`)**:
+   - Built directly into the Receiver Admin UI at `http://127.0.0.1:8080/decrypt/` (also standalone in `receiver/internal/web/decrypt/`).
+   - Pure Web Crypto decryption with strict CSP (`connect-src 'none'`), zero backend communication, in-memory keys only, and sandboxed `<iframe sandbox="">` HTML rendering with attachment/EML downloads.
+   - **Standalone subpath install**: Opening `/decrypt/` on `127.0.0.1` or `https://` allows installing **just `/decrypt/`** as an offline PWA (`scope: "./"`), which works offline even when the Receiver server is stopped.
+   - Can also be served standalone without Receiver:
+     ```bash
+     python3 -m http.server 8090 --bind 127.0.0.1 --directory receiver/internal/web/decrypt
+     ```
+2. **Standalone Go CLI (`deaddrop-decrypt`)**:
+   - Build a static standalone binary from `receiver/`:
+     ```bash
+     cd receiver
+     CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o deaddrop-decrypt ./cmd/deaddrop-decrypt
+     ```
+   - Decrypt an `.enc` file to `.eml` (metadata is printed to `stderr`; omitting `-out` writes raw `.eml` bytes to `stdout`):
+     ```bash
+     ./deaddrop-decrypt -key private.pem -in message.enc -out message.eml
+     ```
+
 ### Credential Rotation
 - Update the admin username/password anytime in the Admin UI (requires current password).
 - **Regenerate `X-Wake-Secret`**: The new secret is returned **strictly once** with `Cache-Control: no-store`. Copy it immediately and update the Worker secret `WAKE_SECRET`. The old secret returns `403` immediately.

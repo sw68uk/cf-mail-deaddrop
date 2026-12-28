@@ -101,6 +101,28 @@
   - **DMARC 说明**：含有效且对齐 DKIM 的邮件仍可通过 DMARC；不含 DKIM、原本仅靠 SPF 对齐的邮件在关闭 SPF 后可能会被判 fail 并加分。
   - **最小化调整技巧**：如遇误进垃圾箱，仅查看该邮件头中垃圾邮件报告的**规则名与分值**，按需精确豁免由内网中继触发的规则即可。
 
+### 离线应急解密工具
+当本地 NAS / 服务器临时宕机或无法访问时，可用异地备份的 `private.pem` 直接解密从 R2 或备用 IMAP 邮箱下载的 `.enc` 文件：
+
+1. **浏览器离线 PWA（`/decrypt/`）**：
+   - 已内置在 Receiver 管理后台的 `/decrypt/` 子路径（例如 `http://127.0.0.1:8080/decrypt/`），源文件位于 `receiver/internal/web/decrypt/`。
+   - 纯本地 Web Crypto 解密（CSP 强制 `connect-src 'none'`），零后端通信、私钥仅存内存，HTML 邮件在空权限 `<iframe sandbox="">` 中安全渲染，支持下载附件与原始 `.eml`。
+   - **独立子路径安装**：在 `127.0.0.1` 或 `https://` 下访问 `/decrypt/` 时，可**单独将 `/decrypt/` 子路径安装为离线 PWA**（`scope: "./"`），安装后即使停止 Receiver 也能完全离线运行。
+   - 也可脱离 Receiver 单独启动静态服务使用：
+     ```bash
+     python3 -m http.server 8090 --bind 127.0.0.1 --directory receiver/internal/web/decrypt
+     ```
+2. **独立 Go 命令行工具（`deaddrop-decrypt`）**：
+   - 在 `receiver/` 目录编译为纯静态单文件二进制：
+     ```bash
+     cd receiver
+     CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o deaddrop-decrypt ./cmd/deaddrop-decrypt
+     ```
+   - 解密 `.enc` 为 `.eml`（信封元数据输出到 `stderr`；省略 `-out` 时将原始 `.eml` 输出到 `stdout`）：
+     ```bash
+     ./deaddrop-decrypt -key private.pem -in message.enc -out message.eml
+     ```
+
 ### 凭证轮换
 - 在管理后台可随时修改管理员账号/密码（需验证当前密码）。
 - **重新生成 `X-Wake-Secret`**：新密钥仅在点击重置的当次响应中显示一次（`Cache-Control: no-store`），请立即复制并更新 Worker Secret `WAKE_SECRET`。旧密钥会立刻在门铃端口返回 `403`。
