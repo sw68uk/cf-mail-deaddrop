@@ -155,7 +155,13 @@ describe("worker handlers", () => {
 
   it("scheduled() relays overdue small objects, alerts oversized once, and skips fresh objects", async () => {
     const { bucket, store } = createMockR2();
-    const sent: Array<{ from: string; to: string; raw: string }> = [];
+    const sent: Array<{
+      from: string;
+      to: string;
+      subject: string;
+      text: string;
+      attachments?: Array<{ content: string | ArrayBuffer | ArrayBufferView; filename: string; type: string; disposition: string }>;
+    }> = [];
     const nowMs = Date.UTC(2026, 11, 27, 12, 0, 0);
     const oldDate = new Date(nowMs - 30 * 60_000);
     const freshDate = new Date(nowMs - 5 * 60_000);
@@ -172,7 +178,7 @@ describe("worker handlers", () => {
       MAIL_BUCKET: bucket,
       FALLBACK_MAIL: {
         async send(msg) {
-          sent.push({ from: msg.from, to: msg.to, raw: String(msg.raw) });
+          sent.push(msg);
         },
       },
       RSA_PUBLIC_KEY_PEM: pubPem,
@@ -197,11 +203,19 @@ describe("worker handlers", () => {
     assert.equal(store.has("pending/3-big.enc"), true);
     assert.equal(store.get("pending/3-big.enc")?.customMetadata?.alerted, "true");
 
-    // Verify relay MIME contains base64 attachment & expected subject
-    const relayMsg = sent.find((m) => m.raw.includes("Subject: Relay [small]"))!;
+    // Verify structured relay email contains .enc attachment & expected subject/text
+    const relayMsg = sent.find((m) => m.subject === "Relay [small]")!;
     assert.ok(relayMsg);
-    assert.ok(relayMsg.raw.includes('filename="small.enc"'));
-    assert.ok(relayMsg.raw.includes(encodeBase64Wrapped(smallPayload)));
+    assert.ok(relayMsg.text.includes(`${smallPayload.byteLength} bytes`));
+    assert.equal(relayMsg.attachments?.length, 1);
+    assert.equal(relayMsg.attachments![0].filename, "small.enc");
+    assert.equal(relayMsg.attachments![0].type, "application/octet-stream");
+    assert.equal(relayMsg.attachments![0].disposition, "attachment");
+    assert.deepEqual(relayMsg.attachments![0].content, smallPayload);
+
+    const alertMsg = sent.find((m) => m.subject === "[Relay Alert] Oversized pending object [big]")!;
+    assert.ok(alertMsg);
+    assert.ok(alertMsg.text.includes("Message ID: big"));
 
     // Second run: oversized must NOT alert again
     const run2 = await handleScheduled(env, nowMs);

@@ -3,6 +3,10 @@ name = "cf-mail-deaddrop-worker"
 main = "worker/src/index.ts"
 compatibility_date = "2025-01-01"
 
+# Persist Worker logs in Cloudflare Dashboard (Observability -> Workers Logs)
+[observability]
+enabled = true
+
 # R2 bucket for encrypted pending / relayed / failed objects and lightweight status
 [[r2_buckets]]
 binding = "MAIL_BUCKET"

@@ -34,12 +34,22 @@ export interface R2BucketLike {
   }): Promise<R2ListResult>;
 }
 
+export interface SendEmailAttachmentLike {
+  content: string | ArrayBuffer | ArrayBufferView;
+  filename: string;
+  type: string;
+  disposition: "attachment" | "inline";
+}
+
 export interface SendEmailBindingLike {
   send(message: {
     from: string;
     to: string;
-    raw: ReadableStream | string | ArrayBuffer;
-  }): Promise<void>;
+    subject: string;
+    text: string;
+    html?: string;
+    attachments?: SendEmailAttachmentLike[];
+  }): Promise<unknown>;
 }
 
 export interface EmailMessageLike {
