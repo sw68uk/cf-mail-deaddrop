@@ -15,25 +15,43 @@ import (
 	"github.com/sw68uk/cf-mail-deaddrop/receiver/internal/configstore"
 )
 
+const defaultIMAPTimeout = 10 * time.Second
+
 type goIMAPClient struct {
 	client   *imapclient.Client
+	conn     net.Conn
 	mu       sync.Mutex
 	existsCh chan struct{}
 }
 
 // DefaultDialer connects to an IMAP server over TLS (SSL) using go-imap/v2.
+// TCP connect, TLS handshake, and LOGIN are strictly bounded by ctx and defaultIMAPTimeout.
 func DefaultDialer(ctx context.Context, cfg configstore.IMAPConfig) (Client, error) {
 	addr := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
 	existsCh := make(chan struct{}, 1)
 
-	dialer := &net.Dialer{Timeout: 15 * time.Second}
-	conn, err := tls.DialWithDialer(dialer, "tcp", addr, &tls.Config{
-		ServerName: cfg.Host,
-		MinVersion: tls.VersionTLS12,
-	})
+	dialCtx, cancel := context.WithTimeout(ctx, defaultIMAPTimeout)
+	defer cancel()
+
+	tlsDialer := &tls.Dialer{
+		NetDialer: &net.Dialer{Timeout: defaultIMAPTimeout},
+		Config: &tls.Config{
+			ServerName: cfg.Host,
+			MinVersion: tls.VersionTLS12,
+		},
+	}
+	conn, err := tlsDialer.DialContext(dialCtx, "tcp", addr)
 	if err != nil {
 		return nil, fmt.Errorf("imap tls dial %s: %w", addr, err)
 	}
+
+	// Ensure LOGIN cannot hang indefinitely even if the server accepts TLS and stalls.
+	if deadline, ok := dialCtx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+	}
+	stopCancel := context.AfterFunc(dialCtx, func() {
+		_ = conn.Close()
+	})
 
 	opts := &imapclient.Options{
 		UnilateralDataHandler: &imapclient.UnilateralDataHandler{
@@ -50,23 +68,46 @@ func DefaultDialer(ctx context.Context, cfg configstore.IMAPConfig) (Client, err
 
 	c := imapclient.New(conn, opts)
 	if err := c.Login(cfg.Username, cfg.Password).Wait(); err != nil {
+		stopCancel()
 		_ = c.Close()
+		_ = conn.Close()
 		return nil, fmt.Errorf("imap login: %w", err)
 	}
-	_ = ctx
-	return &goIMAPClient{client: c, existsCh: existsCh}, nil
+	stopCancel()
+	// Clear deadline so subsequent long-lived IDLE sessions are not terminated prematurely.
+	_ = conn.SetDeadline(time.Time{})
+
+	return &goIMAPClient{client: c, conn: conn, existsCh: existsCh}, nil
 }
 
 func (g *goIMAPClient) SupportsIDLE() bool {
 	return g.client.Caps().Has(imap.CapIdle)
 }
 
-func (g *goIMAPClient) SelectFolder(_ context.Context, folder string) error {
+func (g *goIMAPClient) SelectFolder(ctx context.Context, folder string) error {
+	opCtx, cancel := context.WithTimeout(ctx, defaultIMAPTimeout)
+	defer cancel()
+	if deadline, ok := opCtx.Deadline(); ok {
+		_ = g.conn.SetDeadline(deadline)
+		defer func() { _ = g.conn.SetDeadline(time.Time{}) }()
+	}
+	stop := context.AfterFunc(opCtx, func() { _ = g.conn.Close() })
+	defer stop()
+
 	_, err := g.client.Select(folder, nil).Wait()
 	return err
 }
 
-func (g *goIMAPClient) FetchAllPEEK(_ context.Context) ([]MailboxMessage, error) {
+func (g *goIMAPClient) FetchAllPEEK(ctx context.Context) ([]MailboxMessage, error) {
+	opCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if deadline, ok := opCtx.Deadline(); ok {
+		_ = g.conn.SetDeadline(deadline)
+		defer func() { _ = g.conn.SetDeadline(time.Time{}) }()
+	}
+	stop := context.AfterFunc(opCtx, func() { _ = g.conn.Close() })
+	defer stop()
+
 	searchData, err := g.client.UIDSearch(&imap.SearchCriteria{}, nil).Wait()
 	if err != nil {
 		return nil, err
@@ -200,5 +241,9 @@ func (g *goIMAPClient) Idle(ctx context.Context, maxDuration time.Duration, onEx
 func (g *goIMAPClient) Close() error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.client.Close()
+	err := g.client.Close()
+	if g.conn != nil {
+		_ = g.conn.Close()
+	}
+	return err
 }

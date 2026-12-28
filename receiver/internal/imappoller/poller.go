@@ -120,13 +120,18 @@ func (p *Poller) setLastError(err error) {
 }
 
 // TestConnection verifies login and readability of all configured folders.
+// Always bounded by a 12-second timeout so diagnostics never hang indefinitely.
 func (p *Poller) TestConnection(ctx context.Context, cfg configstore.IMAPConfig) (time.Duration, error) {
 	start := time.Now()
 	if cfg.Host == "" {
 		return 0, errors.New("imappoller: host is required")
 	}
-	client, err := p.dialer(ctx, cfg)
+	testCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+
+	client, err := p.dialer(testCtx, cfg)
 	if err != nil {
+		log.Printf("imappoller: test connection %s:%d failed in %s: %v", cfg.Host, cfg.Port, time.Since(start).Truncate(time.Millisecond), err)
 		return time.Since(start), err
 	}
 	defer client.Close()
@@ -136,10 +141,12 @@ func (p *Poller) TestConnection(ctx context.Context, cfg configstore.IMAPConfig)
 		folders = []string{"INBOX"}
 	}
 	for _, f := range folders {
-		if err := client.SelectFolder(ctx, f); err != nil {
+		if err := client.SelectFolder(testCtx, f); err != nil {
+			log.Printf("imappoller: test connection select %q failed in %s: %v", f, time.Since(start).Truncate(time.Millisecond), err)
 			return time.Since(start), fmt.Errorf("select folder %q: %w", f, err)
 		}
 	}
+	log.Printf("imappoller: test connection %s:%d ok in %s", cfg.Host, cfg.Port, time.Since(start).Truncate(time.Millisecond))
 	return time.Since(start), nil
 }
 
