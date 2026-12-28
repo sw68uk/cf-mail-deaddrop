@@ -3,7 +3,6 @@ import { getWorkerConfig } from "./config.ts";
 import { encryptEnvelope, importRsaPublicKeyFromPem } from "./crypto.ts";
 import { ringDoorbell } from "./doorbell.ts";
 import { appendEvent, loadStatus } from "./events.ts";
-import { buildOversizedAlertMessage, buildRelayMimeMessage } from "./mime.ts";
 import type {
   EmailMessageLike,
   Env,
@@ -165,19 +164,18 @@ export async function handleScheduled(
         skipped++;
         continue;
       }
-      const rawAlert = buildOversizedAlertMessage({
-        from: relayFrom,
-        to: fallbackTo,
-        msgId,
-        sizeBytes: objMeta.size,
-        maxBytes: cfg.fallbackMaxBytes,
-        uploadedAt: objMeta.uploaded,
-        nowMs,
-      });
+      const alertText = [
+        `An encrypted email object in R2 pending/ exceeded the fallback relay size limit and remains queued for the primary R2 channel.`,
+        ``,
+        `Message ID: ${msgId}`,
+        `Size: ${objMeta.size} bytes (limit: ${cfg.fallbackMaxBytes} bytes)`,
+        `Uploaded: ${objMeta.uploaded.toISOString()}`,
+      ].join("\n");
       await env.FALLBACK_MAIL.send({
         from: relayFrom,
         to: fallbackTo,
-        raw: rawAlert,
+        subject: `[Relay Alert] Oversized pending object [${msgId}]`,
+        text: alertText,
       });
 
       const fullObj = await env.MAIL_BUCKET.get(objMeta.key);
@@ -217,18 +215,21 @@ export async function handleScheduled(
       continue;
     }
     const encBytes = new Uint8Array(await fullObj.arrayBuffer());
-    const mimeRaw = buildRelayMimeMessage({
-      from: relayFrom,
-      to: fallbackTo,
-      msgId,
-      encryptedBytes: encBytes,
-      nowMs,
-    });
+    const filename = `${msgId}.enc`;
 
     await env.FALLBACK_MAIL.send({
       from: relayFrom,
       to: fallbackTo,
-      raw: mimeRaw,
+      subject: `Relay [${msgId}]`,
+      text: `Encrypted mail relay payload attached (${encBytes.byteLength} bytes).`,
+      attachments: [
+        {
+          content: encBytes,
+          filename,
+          type: "application/octet-stream",
+          disposition: "attachment",
+        },
+      ],
     });
 
     await env.MAIL_BUCKET.put(`relayed/${suffix}`, encBytes, {

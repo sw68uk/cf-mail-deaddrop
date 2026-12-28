@@ -168,6 +168,37 @@ func TestMatchesSender(t *testing.T) {
 	}
 }
 
+func TestExtractEncAttachmentsRFC2231(t *testing.T) {
+	payload := []byte("MRL1-CF-SEND-EMAIL-PAYLOAD")
+	b64 := base64.StdEncoding.EncodeToString(payload)
+	raw := []byte(
+		"MIME-Version: 1.0\r\n" +
+			"Content-Type: multipart/mixed;\r\n" +
+			" boundary=\"nyDizlmaKW4HC61sXtCQMFzPI12Ci9rCyaVmqsSK\"\r\n\r\n" +
+			"--nyDizlmaKW4HC61sXtCQMFzPI12Ci9rCyaVmqsSK\r\n" +
+			"Content-Type: text/plain; charset=utf-8\r\n" +
+			"Content-Transfer-Encoding: 7bit\r\n\r\n" +
+			"Encrypted mail relay payload attached.\r\n" +
+			"--nyDizlmaKW4HC61sXtCQMFzPI12Ci9rCyaVmqsSK\r\n" +
+			"Content-Type: application/octet-stream\r\n" +
+			"Content-Disposition: attachment;\r\n" +
+			" filename*0=\"d2adfd2b-d04c-449f-bc0e-84594fcb1ca8.enc\"\r\n" +
+			"Content-Transfer-Encoding: base64\r\n\r\n" +
+			b64 + "\r\n" +
+			"--nyDizlmaKW4HC61sXtCQMFzPI12Ci9rCyaVmqsSK--\r\n",
+	)
+	encs, err := ExtractEncAttachments(raw)
+	if err != nil {
+		t.Fatalf("ExtractEncAttachments error: %v", err)
+	}
+	if len(encs) != 1 {
+		t.Fatalf("expected 1 .enc attachment from filename*0 header, got %d", len(encs))
+	}
+	if string(encs[0]) != string(payload) {
+		t.Fatalf("payload mismatch: got %q want %q", encs[0], payload)
+	}
+}
+
 func TestIMAPPoliciesAndPostActions(t *testing.T) {
 	key := sha256.Sum256([]byte("test-key"))
 	cs, err := configstore.LoadOrInit(t.TempDir(), key, func(string) string { return "" })
