@@ -47,6 +47,7 @@ type Processor interface {
 type Poller struct {
 	s3             S3API
 	processor      Processor
+	reporter       pipeline.AlertReporter
 	pollInterval   time.Duration
 	debounceWindow time.Duration
 
@@ -73,6 +74,11 @@ func New(s3 S3API, processor Processor, pollInterval time.Duration) *Poller {
 		doorbellCh:     make(chan struct{}, 1),
 		manualCh:       make(chan struct{}, 1),
 	}
+}
+
+// SetAlertReporter attaches an optional AlertReporter for Telegram notifications.
+func (p *Poller) SetAlertReporter(r pipeline.AlertReporter) {
+	p.reporter = r
 }
 
 // SetDebounceWindow overrides the default 2-second doorbell coalescing window (useful in tests).
@@ -200,15 +206,22 @@ func (p *Poller) SyncOnce(ctx context.Context) (int, error) {
 	if err != nil {
 		p.setLastError(err)
 		log.Printf("r2poller: list pending/ failed: %v", err)
+		if p.reporter != nil {
+			_, _ = p.reporter.ReportFailure(ctx, "r2", err.Error())
+		}
 		return 0, fmt.Errorf("r2poller: list pending/: %w", err)
 	}
 	p.setLastError(nil)
+	if p.reporter != nil {
+		p.reporter.ReportSuccess("r2")
+	}
 
 	sort.Slice(objects, func(i, j int) bool {
 		return objects[i].Key < objects[j].Key
 	})
 
 	processed := 0
+	consecTempErrs := 0
 	for _, obj := range objects {
 		if ctx.Err() != nil {
 			return processed, ctx.Err()
@@ -228,6 +241,7 @@ func (p *Poller) SyncOnce(ctx context.Context) (int, error) {
 
 		switch {
 		case res.Err == nil || res.Duplicate:
+			consecTempErrs = 0
 			if res.Duplicate {
 				log.Printf("r2poller: duplicate %s id=%s (deleting from pending/)", obj.Key, res.ID)
 			} else {
@@ -235,23 +249,80 @@ func (p *Poller) SyncOnce(ctx context.Context) (int, error) {
 			}
 			if err := p.s3.DeleteObject(ctx, obj.Key); err != nil {
 				log.Printf("r2poller: delete %s after delivery failed: %v", obj.Key, err)
+				if p.reporter != nil {
+					_, _ = p.reporter.ReportCritical(ctx, "r2-delete:"+obj.Key, "R2 投递后删除对象失败", fmt.Sprintf("key=%s err=%v", obj.Key, err))
+				}
 			}
 		case res.TempErr:
+			consecTempErrs++
 			log.Printf("r2poller: transient error on %s (keeping for retry): %v", obj.Key, res.Err)
+			if consecTempErrs >= 3 {
+				log.Printf("r2poller: aborting batch after %d consecutive transient errors (will retry next cycle)", consecTempErrs)
+				return processed, res.Err
+			}
 		case res.PermErr:
 			suffix := strings.TrimPrefix(obj.Key, pendingPrefix)
 			dstKey := failedPrefix + suffix
 			if err := p.s3.CopyObject(ctx, obj.Key, dstKey); err != nil {
 				log.Printf("r2poller: copy %s -> %s failed: %v", obj.Key, dstKey, err)
+				if p.reporter != nil {
+					_, _ = p.reporter.ReportCritical(ctx, "r2-failed-copy:"+obj.Key, "R2 迁移至 failed/ 失败", fmt.Sprintf("key=%s err=%v", obj.Key, err))
+				}
 				continue
 			}
 			if err := p.s3.DeleteObject(ctx, obj.Key); err != nil {
 				log.Printf("r2poller: delete %s after moving to failed/ failed: %v", obj.Key, err)
+				if p.reporter != nil {
+					_, _ = p.reporter.ReportCritical(ctx, "r2-failed-del:"+obj.Key, "R2 清理原 pending/ 对象失败", fmt.Sprintf("key=%s err=%v", obj.Key, err))
+				}
 			}
 			log.Printf("r2poller: moved permanently failed object %s -> %s: %v", obj.Key, dstKey, res.Err)
+			if p.reporter != nil {
+				_, _ = p.reporter.ReportCritical(ctx, "r2-failed:"+obj.Key, "R2 对象已迁入 failed/", fmt.Sprintf("key=%s id=%s err=%v", dstKey, res.ID, res.Err))
+			}
 		}
 	}
 	return processed, nil
+}
+
+// ReplayFailed moves all .enc objects from failed/ back to pending/ so they are
+// re-processed on the next sync. Copies each object first and deletes the
+// failed/ copy only after CopyObject succeeds (zero data loss).
+func (p *Poller) ReplayFailed(ctx context.Context) (int, error) {
+	p.syncMu.Lock()
+	defer p.syncMu.Unlock()
+
+	objects, err := p.s3.ListPrefix(ctx, failedPrefix)
+	if err != nil {
+		log.Printf("r2poller: replay list failed/ error: %v", err)
+		return 0, fmt.Errorf("r2poller: list failed/: %w", err)
+	}
+
+	sort.Slice(objects, func(i, j int) bool {
+		return objects[i].Key < objects[j].Key
+	})
+
+	replayed := 0
+	for _, obj := range objects {
+		if ctx.Err() != nil {
+			return replayed, ctx.Err()
+		}
+		if !strings.HasSuffix(strings.ToLower(obj.Key), ".enc") {
+			continue
+		}
+		suffix := strings.TrimPrefix(obj.Key, failedPrefix)
+		dstKey := pendingPrefix + suffix
+		if err := p.s3.CopyObject(ctx, obj.Key, dstKey); err != nil {
+			log.Printf("r2poller: replay copy %s -> %s failed: %v", obj.Key, dstKey, err)
+			return replayed, fmt.Errorf("r2poller: replay copy %s: %w", obj.Key, err)
+		}
+		if err := p.s3.DeleteObject(ctx, obj.Key); err != nil {
+			log.Printf("r2poller: replay delete %s after copy failed: %v", obj.Key, err)
+		}
+		replayed++
+	}
+	log.Printf("r2poller: replayed %d object(s) from failed/ -> pending/", replayed)
+	return replayed, nil
 }
 
 // Helper for mock/adapter implementations that read an io.Reader into bytes.

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/mail"
 	"strconv"
 	"strings"
 	"time"
@@ -61,7 +62,7 @@ type Client struct {
 func NewClient(host string, port int) *Client {
 	return &Client{
 		Addr:     net.JoinHostPort(host, strconv.Itoa(port)),
-		Hostname: "cf-mail-deaddrop",
+		Hostname: "cf-mail-deaddrop.local",
 		Timeout:  15 * time.Second,
 	}
 }
@@ -96,6 +97,7 @@ func (c *Client) Probe(ctx context.Context) (time.Duration, error) {
 	}
 
 	_ = writeCmd(conn, "QUIT")
+	_, _, _ = readResponse(br)
 	return time.Since(start), nil
 }
 
@@ -139,13 +141,13 @@ func (c *Client) Deliver(ctx context.Context, from, to string, rawMessage []byte
 		return classifyCode(code, msg)
 	}
 
-	// 4. RCPT TO
+	// 4. RCPT TO (accept any 2xx such as 250 or 251 per RFC 5321)
 	if err := writeCmd(conn, "RCPT TO:<%s>", sanitizeAddr(to)); err != nil {
 		return &TempError{Err: err}
 	}
 	if code, msg, err := readResponse(br); err != nil {
 		return &TempError{Err: err}
-	} else if code != 250 {
+	} else if code < 200 || code >= 300 {
 		return classifyCode(code, msg)
 	}
 
@@ -159,7 +161,8 @@ func (c *Client) Deliver(ctx context.Context, from, to string, rawMessage []byte
 		return classifyCode(code, msg)
 	}
 
-	// Dot-stuff and terminate with CRLF.CRLF
+	// Dot-stuff, normalize bare LF/CR to CRLF (RFC 5321 §2.3.8 & SMTP smuggling defense),
+	// and terminate with CRLF.CRLF. Pure-CRLF messages remain byte-identical.
 	stuffed := dotStuff(rawMessage)
 	if _, err := conn.Write(stuffed); err != nil {
 		return &TempError{Err: err}
@@ -173,14 +176,16 @@ func (c *Client) Deliver(ctx context.Context, from, to string, rawMessage []byte
 		return &TempError{Err: err}
 	}
 
-	// Per-recipient LMTP response (single RCPT TO -> single status)
+	// Per-recipient LMTP response: invariant is a single RCPT TO above, so read
+	// exactly one status line (accept any 2xx such as 250 or 251 per RFC 2033/5321).
 	if code, msg, err := readResponse(br); err != nil {
 		return &TempError{Err: err}
-	} else if code != 250 {
+	} else if code < 200 || code >= 300 {
 		return classifyCode(code, msg)
 	}
 
 	_ = writeCmd(conn, "QUIT")
+	_, _, _ = readResponse(br)
 	return nil
 }
 
@@ -188,7 +193,7 @@ func (c *Client) hostname() string {
 	if c.Hostname != "" {
 		return c.Hostname
 	}
-	return "cf-mail-deaddrop"
+	return "cf-mail-deaddrop.local"
 }
 
 func (c *Client) timeout() time.Duration {
@@ -233,6 +238,9 @@ func readResponse(br *bufio.Reader) (int, string, error) {
 		if err != nil {
 			return 0, line, fmt.Errorf("invalid LMTP status code in %q", line)
 		}
+		if code != 0 && parsed != code {
+			return 0, line, fmt.Errorf("mismatched multiline LMTP status codes: %d vs %d", code, parsed)
+		}
 		code = parsed
 		if len(line) > 4 {
 			lines = append(lines, line[4:])
@@ -254,6 +262,14 @@ func classifyCode(code int, msg string) error {
 
 func sanitizeAddr(addr string) string {
 	addr = strings.TrimSpace(addr)
+	if addr == "" || addr == "<>" {
+		return ""
+	}
+	if strings.ContainsAny(addr, " \t<") {
+		if parsed, err := mail.ParseAddress(addr); err == nil {
+			addr = parsed.Address
+		}
+	}
 	addr = strings.TrimPrefix(addr, "<")
 	addr = strings.TrimSuffix(addr, ">")
 	addr = strings.ReplaceAll(addr, "\r", "")
@@ -261,18 +277,34 @@ func sanitizeAddr(addr string) string {
 	return addr
 }
 
-// dotStuff doubles any leading '.' at the start of a line (RFC 5321 §4.5.2).
+// dotStuff enforces RFC 5321 §2.3.8 CRLF line endings and §4.5.2 transparency
+// (doubling any '.' at the beginning of a line), preventing both bare-LF
+// rejections and bare-CR/LF SMTP smuggling while keeping standard CRLF emails
+// completely byte-identical.
 func dotStuff(data []byte) []byte {
 	var out bytes.Buffer
 	out.Grow(len(data) + 16)
 	atLineStart := true
 	for i := 0; i < len(data); i++ {
 		b := data[i]
+		if b == '\r' {
+			out.WriteString("\r\n")
+			if i+1 < len(data) && data[i+1] == '\n' {
+				i++
+			}
+			atLineStart = true
+			continue
+		}
+		if b == '\n' {
+			out.WriteString("\r\n")
+			atLineStart = true
+			continue
+		}
 		if atLineStart && b == '.' {
 			out.WriteByte('.')
 		}
 		out.WriteByte(b)
-		atLineStart = (b == '\n')
+		atLineStart = false
 	}
 	return out.Bytes()
 }

@@ -39,8 +39,9 @@ type AdminDeps struct {
 	HTTPClient     *http.Client
 	StaticFS       fs.FS
 
-	LastDoorbellAt func() time.Time
-	TriggerR2Sync  func()
+	LastDoorbellAt  func() time.Time
+	TriggerR2Sync   func()
+	ReplayR2Failed  func(r *http.Request) (int, error)
 	TriggerIMAPSync func()
 	IMAPIdleState  func() string
 	ProbeR2        func(r *http.Request) (time.Duration, error)
@@ -97,6 +98,7 @@ func (s *AdminServer) routes() {
 	s.mux.HandleFunc("POST /api/auth/admin", s.requireAuth(s.handleUpdateAdmin))
 	s.mux.HandleFunc("POST /api/auth/wake-secret/regenerate", s.requireAuth(s.handleRegenerateWakeSecret))
 	s.mux.HandleFunc("POST /api/sync/r2", s.requireAuth(s.handleSyncR2))
+	s.mux.HandleFunc("POST /api/r2/replay-failed", s.requireAuth(s.handleReplayR2Failed))
 	s.mux.HandleFunc("POST /api/sync/imap", s.requireAuth(s.handleSyncIMAP))
 
 	if s.deps.StaticFS != nil {
@@ -464,6 +466,22 @@ func (s *AdminServer) handleSyncR2(w http.ResponseWriter, _ *http.Request) {
 		s.deps.TriggerR2Sync()
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true})
+}
+
+func (s *AdminServer) handleReplayR2Failed(w http.ResponseWriter, r *http.Request) {
+	if s.deps.ReplayR2Failed == nil {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "R2 replay not available"})
+		return
+	}
+	count, err := s.deps.ReplayR2Failed(r)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "replayed": count, "error": err.Error()})
+		return
+	}
+	if count > 0 && s.deps.TriggerR2Sync != nil {
+		s.deps.TriggerR2Sync()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "replayed": count})
 }
 
 func (s *AdminServer) handleSyncIMAP(w http.ResponseWriter, _ *http.Request) {
