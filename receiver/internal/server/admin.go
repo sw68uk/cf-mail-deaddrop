@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -224,37 +225,62 @@ func (s *AdminServer) handleOverview(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *AdminServer) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
-	r2 := ProbeResult{Enabled: true}
+	var (
+		r2      = ProbeResult{Enabled: true}
+		lmtpRes = ProbeResult{Enabled: true}
+		imapRes = ProbeResult{Enabled: false}
+		wg      sync.WaitGroup
+	)
+
+	const probeTimeout = 10 * time.Second
+
 	if s.deps.ProbeR2 != nil {
-		lat, err := s.deps.ProbeR2(r)
-		r2.LatencyMS = lat.Milliseconds()
-		r2.OK = err == nil
-		if err != nil {
-			r2.Error = err.Error()
-		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(r.Context(), probeTimeout)
+			defer cancel()
+			lat, err := s.deps.ProbeR2(r.Clone(ctx))
+			r2.LatencyMS = lat.Milliseconds()
+			r2.OK = err == nil
+			if err != nil {
+				r2.Error = err.Error()
+			}
+		}()
 	}
 
-	lmtpRes := ProbeResult{Enabled: true}
 	if s.deps.ProbeLMTP != nil {
-		lat, err := s.deps.ProbeLMTP(r)
-		lmtpRes.LatencyMS = lat.Milliseconds()
-		lmtpRes.OK = err == nil
-		if err != nil {
-			lmtpRes.Error = err.Error()
-		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(r.Context(), probeTimeout)
+			defer cancel()
+			lat, err := s.deps.ProbeLMTP(r.Clone(ctx))
+			lmtpRes.LatencyMS = lat.Milliseconds()
+			lmtpRes.OK = err == nil
+			if err != nil {
+				lmtpRes.Error = err.Error()
+			}
+		}()
 	}
 
-	imapRes := ProbeResult{Enabled: false}
 	if s.deps.ProbeIMAP != nil {
-		lat, enabled, err := s.deps.ProbeIMAP(r)
-		imapRes.Enabled = enabled
-		imapRes.LatencyMS = lat.Milliseconds()
-		imapRes.OK = enabled && err == nil
-		if err != nil {
-			imapRes.Error = err.Error()
-		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(r.Context(), probeTimeout)
+			defer cancel()
+			lat, enabled, err := s.deps.ProbeIMAP(r.Clone(ctx))
+			imapRes.Enabled = enabled
+			imapRes.LatencyMS = lat.Milliseconds()
+			imapRes.OK = enabled && err == nil
+			if err != nil {
+				imapRes.Error = err.Error()
+			}
+		}()
 	}
 
+	wg.Wait()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"r2":   r2,
 		"lmtp": lmtpRes,
