@@ -38,6 +38,7 @@ func DefaultDialer(ctx context.Context, cfg configstore.IMAPConfig) (Client, err
 		Config: &tls.Config{
 			ServerName: cfg.Host,
 			MinVersion: tls.VersionTLS12,
+			NextProtos: []string{"imap"},
 		},
 	}
 	conn, err := tlsDialer.DialContext(dialCtx, "tcp", addr)
@@ -67,6 +68,12 @@ func DefaultDialer(ctx context.Context, cfg configstore.IMAPConfig) (Client, err
 	}
 
 	c := imapclient.New(conn, opts)
+	if err := c.WaitGreeting(); err != nil {
+		stopCancel()
+		_ = c.Close()
+		_ = conn.Close()
+		return nil, fmt.Errorf("imap greeting: %w", err)
+	}
 	if err := c.Login(cfg.Username, cfg.Password).Wait(); err != nil {
 		stopCancel()
 		_ = c.Close()
