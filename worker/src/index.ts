@@ -1,0 +1,360 @@
+import { authorizeRequest } from "./auth.ts";
+import { getWorkerConfig } from "./config.ts";
+import { encryptEnvelope, importRsaPublicKeyFromPem } from "./crypto.ts";
+import { ringDoorbell } from "./doorbell.ts";
+import { appendEvent, loadStatus } from "./events.ts";
+import { buildOversizedAlertMessage, buildRelayMimeMessage } from "./mime.ts";
+import type {
+  EmailMessageLike,
+  Env,
+  ExecutionContextLike,
+  R2BucketLike,
+  R2ObjectMeta,
+} from "./types.ts";
+import { renderDebugUI } from "./ui.ts";
+
+async function readAllBytes(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value && value.byteLength > 0) {
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+async function listAllPrefix(bucket: R2BucketLike, prefix: string, maxPages = 10): Promise<R2ObjectMeta[]> {
+  const items: R2ObjectMeta[] = [];
+  let cursor: string | undefined;
+  for (let i = 0; i < maxPages; i++) {
+    const res = await bucket.list({ prefix, limit: 50, cursor });
+    items.push(...res.objects);
+    if (!res.truncated || !res.cursor) break;
+    cursor = res.cursor;
+  }
+  return items;
+}
+
+function extractMsgId(key: string, meta?: Record<string, string>): string {
+  if (meta?.id) return meta.id;
+  const base = key.split("/").pop() ?? key;
+  const noExt = base.replace(/\.enc$/i, "");
+  const dash = noExt.indexOf("-");
+  return dash >= 0 ? noExt.slice(dash + 1) : noExt;
+}
+
+export async function handleEmail(
+  message: EmailMessageLike,
+  env: Env,
+  ctx: ExecutionContextLike,
+): Promise<void> {
+  const msgId = crypto.randomUUID();
+  const ts = Date.now();
+  const key = `pending/${ts}-${msgId}.enc`;
+
+  const [publicKey, rawEmail] = await Promise.all([
+    importRsaPublicKeyFromPem(env.RSA_PUBLIC_KEY_PEM),
+    readAllBytes(message.raw),
+  ]);
+
+  const encrypted = await encryptEnvelope(
+    publicKey,
+    {
+      id: msgId,
+      from: message.from,
+      to: message.to,
+      ts,
+    },
+    rawEmail,
+  );
+
+  await env.MAIL_BUCKET.put(key, encrypted, {
+    customMetadata: {
+      id: msgId,
+      alerted: "false",
+    },
+    httpMetadata: {
+      contentType: "application/octet-stream",
+    },
+  });
+
+  console.log(`email stored key=${key} id=${msgId} size=${encrypted.byteLength}B`);
+
+  // Best-effort event recording and doorbell push; never reject to avoid bouncing incoming mail.
+  ctx.waitUntil(
+    (async () => {
+      try {
+        await appendEvent(env.MAIL_BUCKET, {
+          ts,
+          type: "email_received",
+          id: msgId,
+          size: encrypted.byteLength,
+          ok: true,
+        });
+      } catch {
+        // Silent failure by design
+      }
+
+      try {
+        const result = await ringDoorbell(env);
+        if (result.ok) {
+          console.log(`doorbell ok mode=${result.mode} status=${result.status} latency=${result.latency_ms}ms id=${msgId}`);
+        } else {
+          console.warn(`doorbell failed mode=${result.mode} status=${result.status ?? "-"} latency=${result.latency_ms}ms id=${msgId} err=${result.error ?? "unknown"}`);
+        }
+        await appendEvent(
+          env.MAIL_BUCKET,
+          {
+            ts: result.ts,
+            type: "doorbell",
+            id: msgId,
+            ok: result.ok,
+            status: result.status,
+            latency_ms: result.latency_ms,
+            detail: result.error,
+          },
+          result,
+        );
+      } catch {
+        // Silent failure by design
+      }
+    })(),
+  );
+}
+
+export async function handleScheduled(
+  env: Env,
+  nowMs: number = Date.now(),
+): Promise<{ relayed: number; alerted: number; skipped: number }> {
+  const cfg = getWorkerConfig(env);
+  const cutoffMs = nowMs - cfg.fallbackDelayMinutes * 60_000;
+  const relayFrom = env.RELAY_FROM?.trim() ?? "";
+  const fallbackTo = env.FALLBACK_EMAIL?.trim() ?? "";
+
+  let relayed = 0;
+  let alerted = 0;
+  let skipped = 0;
+
+  if (!relayFrom || !fallbackTo) {
+    return { relayed, alerted, skipped };
+  }
+
+  const pending = await listAllPrefix(env.MAIL_BUCKET, "pending/", 5);
+  for (const objMeta of pending) {
+    if (objMeta.uploaded.getTime() > cutoffMs) {
+      skipped++;
+      continue;
+    }
+
+    const msgId = extractMsgId(objMeta.key, objMeta.customMetadata);
+    const suffix = objMeta.key.slice("pending/".length);
+
+    if (objMeta.size > cfg.fallbackMaxBytes) {
+      if (objMeta.customMetadata?.alerted === "true") {
+        skipped++;
+        continue;
+      }
+      const rawAlert = buildOversizedAlertMessage({
+        from: relayFrom,
+        to: fallbackTo,
+        msgId,
+        sizeBytes: objMeta.size,
+        maxBytes: cfg.fallbackMaxBytes,
+        uploadedAt: objMeta.uploaded,
+        nowMs,
+      });
+      await env.FALLBACK_MAIL.send({
+        from: relayFrom,
+        to: fallbackTo,
+        raw: rawAlert,
+      });
+
+      const fullObj = await env.MAIL_BUCKET.get(objMeta.key);
+      if (fullObj) {
+        const bytes = await fullObj.arrayBuffer();
+        await env.MAIL_BUCKET.put(objMeta.key, bytes, {
+          customMetadata: {
+            ...(objMeta.customMetadata ?? {}),
+            id: msgId,
+            alerted: "true",
+          },
+          httpMetadata: { contentType: "application/octet-stream" },
+        });
+      }
+
+      await appendEvent(env.MAIL_BUCKET, {
+        ts: nowMs,
+        type: "fallback_alert",
+        id: msgId,
+        size: objMeta.size,
+        ok: true,
+        detail: `exceeded ${cfg.fallbackMaxBytes} bytes`,
+      });
+      console.warn(`scheduled oversized alert sent id=${msgId} size=${objMeta.size}B limit=${cfg.fallbackMaxBytes}B`);
+      alerted++;
+      continue;
+    }
+
+    if (relayed >= cfg.fallbackBatchLimit) {
+      skipped++;
+      continue;
+    }
+
+    const fullObj = await env.MAIL_BUCKET.get(objMeta.key);
+    if (!fullObj) {
+      skipped++;
+      continue;
+    }
+    const encBytes = new Uint8Array(await fullObj.arrayBuffer());
+    const mimeRaw = buildRelayMimeMessage({
+      from: relayFrom,
+      to: fallbackTo,
+      msgId,
+      encryptedBytes: encBytes,
+      nowMs,
+    });
+
+    await env.FALLBACK_MAIL.send({
+      from: relayFrom,
+      to: fallbackTo,
+      raw: mimeRaw,
+    });
+
+    await env.MAIL_BUCKET.put(`relayed/${suffix}`, encBytes, {
+      customMetadata: {
+        ...(objMeta.customMetadata ?? {}),
+        id: msgId,
+        relayed_at: String(nowMs),
+      },
+      httpMetadata: { contentType: "application/octet-stream" },
+    });
+    await env.MAIL_BUCKET.delete(objMeta.key);
+
+    await appendEvent(env.MAIL_BUCKET, {
+      ts: nowMs,
+      type: "fallback_relayed",
+      id: msgId,
+      size: encBytes.byteLength,
+      ok: true,
+    });
+    console.log(`scheduled relayed id=${msgId} size=${encBytes.byteLength}B -> relayed/${suffix}`);
+    relayed++;
+  }
+
+  return { relayed, alerted, skipped };
+}
+
+export async function handleFetch(request: Request, env: Env): Promise<Response> {
+  const url = new URL(request.url);
+  const isApi = url.pathname.startsWith("/api/");
+  const cfg = getWorkerConfig(env);
+
+  // When ENABLE_WEB_UI="true", allow browser Basic Auth on /api/* so the single
+  // native browser login popup works seamlessly for dashboard actions.
+  // When ENABLE_WEB_UI="false", /api/* accepts Bearer tokens only.
+  const allowBasic = !isApi || cfg.enableWebUI;
+  const auth = await authorizeRequest(request, env, allowBasic);
+  if (!auth.ok) {
+    return auth.response;
+  }
+
+  if (url.pathname === "/api/stats" && request.method === "GET") {
+    const [pending, relayed, failed, statusDoc] = await Promise.all([
+      listAllPrefix(env.MAIL_BUCKET, "pending/", 10),
+      listAllPrefix(env.MAIL_BUCKET, "relayed/", 10),
+      listAllPrefix(env.MAIL_BUCKET, "failed/", 10),
+      loadStatus(env.MAIL_BUCKET),
+    ]);
+
+    const body = {
+      counts: {
+        pending: pending.length,
+        relayed: relayed.length,
+        failed: failed.length,
+      },
+      pending_objects: pending.map((o) => ({
+        id: extractMsgId(o.key, o.customMetadata),
+        key: o.key,
+        size: o.size,
+        uploaded: o.uploaded.toISOString(),
+        alerted: o.customMetadata?.alerted === "true",
+      })),
+      events: statusDoc.events,
+      last_doorbell: statusDoc.last_doorbell ?? null,
+    };
+
+    return new Response(JSON.stringify(body), {
+      status: 200,
+      headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+    });
+  }
+
+  if (url.pathname === "/api/probe-doorbell" && request.method === "POST") {
+    const result = await ringDoorbell(env);
+    await appendEvent(
+      env.MAIL_BUCKET,
+      {
+        ts: result.ts,
+        type: "doorbell",
+        ok: result.ok,
+        status: result.status,
+        latency_ms: result.latency_ms,
+        detail: result.error ?? "probe",
+      },
+      result,
+    );
+    return new Response(JSON.stringify(result), {
+      status: 200,
+      headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+    });
+  }
+
+  if (isApi) {
+    return new Response(JSON.stringify({ error: "not found" }), {
+      status: 404,
+      headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+    });
+  }
+
+  if (!cfg.enableWebUI) {
+    return new Response("Not Found", {
+      status: 404,
+      headers: { "Cache-Control": "no-store" },
+    });
+  }
+
+  if (url.pathname === "/" && request.method === "GET") {
+    return new Response(renderDebugUI(), {
+      status: 200,
+      headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
+    });
+  }
+
+  return new Response("Not Found", {
+    status: 404,
+    headers: { "Cache-Control": "no-store" },
+  });
+}
+
+export default {
+  email(message: EmailMessageLike, env: Env, ctx: ExecutionContextLike): Promise<void> {
+    return handleEmail(message, env, ctx);
+  },
+  scheduled(_event: unknown, env: Env, ctx: ExecutionContextLike): void {
+    ctx.waitUntil(handleScheduled(env));
+  },
+  fetch(request: Request, env: Env): Promise<Response> {
+    return handleFetch(request, env);
+  },
+};
