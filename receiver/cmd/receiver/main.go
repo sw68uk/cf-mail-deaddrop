@@ -79,6 +79,7 @@ func main() {
 	lmtpPort := getenvInt("LMTP_PORT", 24)
 	lmtpLHLO := getenvDefault("LMTP_LHLO_HOST", "cf-mail-deaddrop.local")
 	lmtpMinIntervalMS := getenvNonNegInt("LMTP_MIN_INTERVAL_MS", 100)
+	lmtpDataTimeout := getenvDuration("LMTP_DATA_TIMEOUT", 120*time.Second)
 	r2PollInterval := getenvDuration("R2_POLL_INTERVAL", 15*time.Minute)
 	retentionDays := getenvInt("RETENTION_DAYS", 14)
 
@@ -154,6 +155,7 @@ func main() {
 
 	lmtpClient := lmtp.NewClient(lmtpHost, lmtpPort)
 	lmtpClient.Hostname = strings.NewReplacer("\r", "", "\n", "", " ", "").Replace(lmtpLHLO)
+	lmtpClient.DataTimeout = lmtpDataTimeout
 	pipe := pipeline.New(ks.PrivateKey(), stateStore, lmtpClient)
 	pipe.SetMinInterval(time.Duration(lmtpMinIntervalMS) * time.Millisecond)
 	pipe.SetAlertReporter(chanMonitor)

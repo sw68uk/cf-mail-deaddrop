@@ -53,17 +53,19 @@ func IsPermError(err error) bool {
 
 // Client delivers messages to a local LMTP server over TCP.
 type Client struct {
-	Addr     string
-	Hostname string
-	Timeout  time.Duration
+	Addr        string
+	Hostname    string
+	Timeout     time.Duration
+	DataTimeout time.Duration
 }
 
 // NewClient creates a Client targeting host:port.
 func NewClient(host string, port int) *Client {
 	return &Client{
-		Addr:     net.JoinHostPort(host, strconv.Itoa(port)),
-		Hostname: "cf-mail-deaddrop.local",
-		Timeout:  15 * time.Second,
+		Addr:        net.JoinHostPort(host, strconv.Itoa(port)),
+		Hostname:    "cf-mail-deaddrop.local",
+		Timeout:     15 * time.Second,
+		DataTimeout: 120 * time.Second,
 	}
 }
 
@@ -77,7 +79,7 @@ func (c *Client) Probe(ctx context.Context) (time.Duration, error) {
 	defer conn.Close()
 
 	br := bufio.NewReader(conn)
-	if err := c.applyDeadline(ctx, conn); err != nil {
+	if err := c.applyDeadline(ctx, conn, c.timeout()); err != nil {
 		return time.Since(start), &TempError{Err: err}
 	}
 
@@ -110,7 +112,7 @@ func (c *Client) Deliver(ctx context.Context, from, to string, rawMessage []byte
 	defer conn.Close()
 
 	br := bufio.NewReader(conn)
-	if err := c.applyDeadline(ctx, conn); err != nil {
+	if err := c.applyDeadline(ctx, conn, c.timeout()); err != nil {
 		return &TempError{Err: err}
 	}
 
@@ -161,6 +163,12 @@ func (c *Client) Deliver(ctx context.Context, from, to string, rawMessage []byte
 		return classifyCode(code, msg)
 	}
 
+	// Extend deadline for body transfer and synchronous server-side DATA processing
+	// (spam filter / DNSBL / antivirus / Sieve) so we don't time out just before 250 OK.
+	if err := c.applyDeadline(ctx, conn, c.dataTimeout()); err != nil {
+		return &TempError{Err: err}
+	}
+
 	// Dot-stuff, normalize bare LF/CR to CRLF (RFC 5321 §2.3.8 & SMTP smuggling defense),
 	// and terminate with CRLF.CRLF. Pure-CRLF messages remain byte-identical.
 	stuffed := dotStuff(rawMessage)
@@ -184,6 +192,7 @@ func (c *Client) Deliver(ctx context.Context, from, to string, rawMessage []byte
 		return classifyCode(code, msg)
 	}
 
+	_ = c.applyDeadline(ctx, conn, 5*time.Second)
 	_ = writeCmd(conn, "QUIT")
 	_, _, _ = readResponse(br)
 	return nil
@@ -203,15 +212,22 @@ func (c *Client) timeout() time.Duration {
 	return 15 * time.Second
 }
 
+func (c *Client) dataTimeout() time.Duration {
+	if c.DataTimeout > 0 {
+		return c.DataTimeout
+	}
+	return 120 * time.Second
+}
+
 func (c *Client) dial(ctx context.Context) (net.Conn, error) {
 	d := net.Dialer{Timeout: c.timeout()}
 	return d.DialContext(ctx, "tcp", c.Addr)
 }
 
-func (c *Client) applyDeadline(ctx context.Context, conn net.Conn) error {
-	deadline := time.Now().Add(c.timeout())
-	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
-		deadline = d
+func (c *Client) applyDeadline(ctx context.Context, conn net.Conn, d time.Duration) error {
+	deadline := time.Now().Add(d)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
 	}
 	return conn.SetDeadline(deadline)
 }
