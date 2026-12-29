@@ -303,6 +303,9 @@ export async function handleFetch(request: Request, env: Env): Promise<Response>
 
   if (url.pathname === "/api/probe-doorbell" && request.method === "POST") {
     const result = await ringDoorbell(env);
+    if (!result.ok && result.error) {
+      console.warn(`probe-doorbell failed mode=${result.mode} status=${result.status ?? "-"} latency=${result.latency_ms}ms err=${result.error}`);
+    }
     await appendEvent(
       env.MAIL_BUCKET,
       {
@@ -315,7 +318,19 @@ export async function handleFetch(request: Request, env: Env): Promise<Response>
       },
       result,
     );
-    return new Response(JSON.stringify(result), {
+    const respBody = {
+      ts: result.ts,
+      mode: result.mode,
+      ok: result.ok,
+      status: result.status,
+      latency_ms: result.latency_ms,
+      error: result.ok
+        ? undefined
+        : result.status
+          ? `unexpected HTTP ${result.status}`
+          : "doorbell request failed",
+    };
+    return new Response(JSON.stringify(respBody), {
       status: 200,
       headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
     });
