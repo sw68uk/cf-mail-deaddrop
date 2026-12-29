@@ -50,16 +50,32 @@ function formatWorkerEvent(ev) {
   return badge(!!ev.ok, ev.type || "event");
 }
 
+function shortenDomain(domain) {
+  if (!domain) return "";
+  const parts = domain.split(".").filter(Boolean);
+  let out = domain;
+  if (parts.length >= 3) {
+    const tail2 = parts.slice(-2).join(".").toLowerCase();
+    const multiTLD = /^(co|com|org|net|gov|edu|ac)\.[a-z]{2}$/.test(tail2);
+    const keep = multiTLD ? 3 : 2;
+    if (parts.length > keep) {
+      out = parts.slice(-keep).join(".");
+    }
+  }
+  if (out.length > 18) {
+    return `${out.slice(0, 6)}…${out.slice(-4)}`;
+  }
+  return out;
+}
+
 function formatShortId(id) {
   if (!id || id === "-") return "-";
   const atIdx = id.lastIndexOf("@");
   if (atIdx > 0) {
     const local = id.slice(0, atIdx);
-    const domain = id.slice(atIdx); // includes "@"
-    if (local.length > 6) {
-      return `${local.slice(0, 4)}…${domain}`;
-    }
-    return id;
+    const shortDomain = shortenDomain(id.slice(atIdx + 1));
+    const shortLocal = local.length > 6 ? `${local.slice(0, 4)}…` : local;
+    return `${shortLocal}@${shortDomain}`;
   }
   if (id.length > 14) {
     return `${id.slice(0, 6)}…${id.slice(-4)}`;
