@@ -45,8 +45,13 @@ func EncryptEnvelope(pub *rsa.PublicKey, meta Metadata, rawEmail []byte) ([]byte
 	if uint64(len(metaBytes)) > math.MaxUint32 {
 		return nil, fmt.Errorf("crypto: metadata too large: %d bytes", len(metaBytes))
 	}
+	const maxPlaintextBytes = 256 * 1024 * 1024 // 256 MiB bound prevents allocation overflow
+	plaintextLen := uint64(4) + uint64(len(metaBytes)) + uint64(len(rawEmail))
+	if plaintextLen > maxPlaintextBytes {
+		return nil, fmt.Errorf("crypto: plaintext too large: %d bytes", plaintextLen)
+	}
 
-	plaintext := make([]byte, 4+len(metaBytes)+len(rawEmail))
+	plaintext := make([]byte, int(plaintextLen))
 	binary.BigEndian.PutUint32(plaintext[0:4], uint32(len(metaBytes)))
 	copy(plaintext[4:], metaBytes)
 	copy(plaintext[4+len(metaBytes):], rawEmail)
