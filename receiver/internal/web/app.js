@@ -8,8 +8,19 @@ async function api(url, opts = {}) {
   return data;
 }
 
+let latestLocalRecent = [];
+let latestWorkerEvents = [];
+
+function escapeHtml(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
 function badge(ok, text) {
-  return `<span class="badge ${ok ? "ok" : "err"}">${text}</span>`;
+  return `<span class="badge ${ok ? "ok" : "err"}">${escapeHtml(text)}</span>`;
+}
+
+function warnBadge(text) {
+  return `<span class="badge warn">${escapeHtml(text)}</span>`;
 }
 
 function copyText(text) {
@@ -20,25 +31,97 @@ function copyText(text) {
   navigator.clipboard.writeText(text).then(() => alert("已复制"));
 }
 
+function formatLocalTime(val, fallback = "-") {
+  if (!val) return fallback;
+  const d = new Date(val);
+  if (Number.isNaN(d.getTime())) return String(val);
+  return d.toLocaleString();
+}
+
+function formatWorkerEvent(ev) {
+  if (ev.type === "email_received") return badge(ev.ok !== false, `已入队${ev.size ? ` (${ev.size}B)` : ""}`);
+  if (ev.type === "doorbell") {
+    const label = ev.status ? `门铃 ${ev.status}` : ev.ok ? "门铃 OK" : "门铃失败";
+    const lat = ev.latency_ms != null ? ` ${ev.latency_ms}ms` : "";
+    return badge(!!ev.ok, `${label}${lat}`);
+  }
+  if (ev.type === "fallback_relayed") return warnBadge(`已转IMAP${ev.size ? ` (${ev.size}B)` : ""}`);
+  if (ev.type === "fallback_alert") return warnBadge("超大告警");
+  return badge(!!ev.ok, ev.type || "event");
+}
+
+function renderMergedRecent() {
+  const byId = new Map();
+  const standalone = [];
+
+  for (const r of latestLocalRecent) {
+    const ts = r.created_at ? new Date(r.created_at).getTime() : 0;
+    if (!r.id) {
+      standalone.push({ ts, id: "-", workerEvents: [], local: r });
+      continue;
+    }
+    const row = byId.get(r.id) || { ts: 0, id: r.id, workerEvents: [], local: null };
+    row.local = r;
+    if (ts > row.ts) row.ts = ts;
+    byId.set(r.id, row);
+  }
+
+  for (const ev of latestWorkerEvents) {
+    const ts = ev.ts ? new Date(ev.ts).getTime() : 0;
+    if (!ev.id) {
+      standalone.push({ ts, id: "-", workerEvents: [ev], local: null });
+      continue;
+    }
+    const row = byId.get(ev.id) || { ts: 0, id: ev.id, workerEvents: [], local: null };
+    row.workerEvents.push(ev);
+    if (ts > row.ts) row.ts = ts;
+    byId.set(ev.id, row);
+  }
+
+  const rows = [...byId.values(), ...standalone].sort((a, b) => b.ts - a.ts);
+  if (rows.length === 0) {
+    document.getElementById("recent-body").innerHTML = '<tr><td colspan="5" class="muted">暂无记录</td></tr>';
+    return;
+  }
+
+  document.getElementById("recent-body").innerHTML = rows
+    .map((row) => {
+      const timeStr = row.ts ? formatLocalTime(row.ts) : "-";
+      const workerHtml = row.workerEvents.length
+        ? row.workerEvents
+            .slice()
+            .sort((a, b) => (a.ts || 0) - (b.ts || 0))
+            .map(formatWorkerEvent)
+            .join(" ")
+        : '<span class="muted">-</span>';
+      const localHtml = row.local
+        ? `${badge(row.local.status === "delivered", `${row.local.channel}: ${row.local.status}`)}${row.local.latency_ms != null ? ` <span class="muted">${row.local.latency_ms}ms</span>` : ""}`
+        : '<span class="muted">-</span>';
+      const details = [];
+      if (row.local && row.local.error) details.push(`本地: ${row.local.error}`);
+      for (const ev of row.workerEvents) {
+        if (ev.detail && ev.detail !== "probe") details.push(`Worker: ${ev.detail}`);
+      }
+      return `<tr><td>${escapeHtml(timeStr)}</td><td class="mono">${escapeHtml(row.id)}</td><td>${workerHtml}</td><td>${localHtml}</td><td>${escapeHtml(details.join(" | "))}</td></tr>`;
+    })
+    .join("");
+}
+
 async function loadOverview() {
   const d = await api("/api/overview");
   const stats = d.stats || {};
   document.getElementById("stat-r2").textContent = (stats.r2 && stats.r2.delivered) || 0;
   document.getElementById("stat-imap").textContent = (stats.imap && stats.imap.delivered) || 0;
   document.getElementById("stat-plain").textContent = (stats["imap-plain"] && stats["imap-plain"].delivered) || 0;
-  document.getElementById("last-doorbell").textContent = d.last_doorbell_at || "尚未收到";
+  document.getElementById("last-doorbell").textContent = formatLocalTime(d.last_doorbell_at, "尚未收到");
   document.getElementById("pub-pem").value = d.public_key_pem || "";
   if (d.auth) {
     document.getElementById("auth-user").textContent = d.auth.admin_user;
-    document.getElementById("wake-updated").textContent = d.auth.wake_secret_updated_at || "-";
+    document.getElementById("wake-updated").textContent = formatLocalTime(d.auth.wake_secret_updated_at, "-");
   }
   updateIdleBadge(d.imap_idle_state || "disabled");
-  document.getElementById("recent-body").innerHTML = (d.recent || [])
-    .map(
-      (r) =>
-        `<tr><td>${new Date(r.created_at).toLocaleString()}</td><td>${r.channel}</td><td>${badge(r.status === "delivered", r.status)}</td><td>${r.latency_ms}</td><td>${r.id}</td><td>${r.error || ""}</td></tr>`,
-    )
-    .join("");
+  latestLocalRecent = d.recent || [];
+  renderMergedRecent();
 }
 
 function updateIdleBadge(state) {
@@ -63,13 +146,29 @@ async function loadWorkerStats() {
     if (d.configured === false) {
       document.getElementById("worker-status").textContent = "未配置 WORKER_API_URL / WORKER_API_TOKEN";
       document.getElementById("btn-probe-worker").disabled = true;
+      document.getElementById("wstat-pending").textContent = "-";
+      document.getElementById("wstat-relayed").textContent = "-";
+      document.getElementById("wstat-failed").textContent = "-";
+      latestWorkerEvents = [];
+      renderMergedRecent();
       return;
     }
     document.getElementById("btn-probe-worker").disabled = false;
     const c = d.counts || {};
-    const db = d.last_doorbell ? `${d.last_doorbell.mode || "?"} / ${d.last_doorbell.status || d.last_doorbell.error || "-"} (${d.last_doorbell.latency_ms}ms)` : "无";
+    document.getElementById("wstat-pending").textContent = c.pending ?? 0;
+    document.getElementById("wstat-relayed").textContent = c.relayed ?? 0;
+    document.getElementById("wstat-failed").textContent = c.failed ?? 0;
+    const db = d.last_doorbell
+      ? `${d.last_doorbell.mode || "?"} / ${d.last_doorbell.status || d.last_doorbell.error || "-"} (${d.last_doorbell.latency_ms}ms)${d.last_doorbell.ts ? " @ " + formatLocalTime(d.last_doorbell.ts) : ""}`
+      : "无";
+    const pendingList = (d.pending_objects || []);
+    const pendingNote = pendingList.length
+      ? `<br/>滞留队列: ${pendingList.length} 封`
+      : "";
     document.getElementById("worker-status").innerHTML =
-      `Pending: <strong>${c.pending ?? 0}</strong> | Relayed: <strong>${c.relayed ?? 0}</strong> | Failed: <strong>${c.failed ?? 0}</strong><br/>最近门铃: ${db}`;
+      `Pending: <strong>${c.pending ?? 0}</strong> | Relayed: <strong>${c.relayed ?? 0}</strong> | Failed: <strong>${c.failed ?? 0}</strong><br/>最近门铃: ${escapeHtml(db)}${pendingNote}`;
+    latestWorkerEvents = d.events || [];
+    renderMergedRecent();
   } catch (e) {
     document.getElementById("worker-status").textContent = "拉取失败: " + e.message;
   }
@@ -278,7 +377,7 @@ async function loadCFQuota() {
         const cls = pct >= 90 ? "err" : pct >= 80 ? "warn" : "";
         return `<div class="quota-item"><div style="display:flex;justify-content:space-between;font-size:0.82rem;"><span>${QUOTA_LABELS[m.name] || m.name}</span><span>${m.used.toLocaleString()} / ${m.limit.toLocaleString()} (${(m.percent || 0).toFixed(1)}%)</span></div><div class="progress"><div class="progress-bar ${cls}" style="width:${pct.toFixed(1)}%"></div></div></div>`;
       })
-      .join("") + `<div class="muted">更新时间：${d.updated_at || "-"}</div>`;
+      .join("") + `<div class="muted">更新时间：${formatLocalTime(d.updated_at)}</div>`;
   } catch (e) {
     el.textContent = "拉取失败：" + e.message;
   }
