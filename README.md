@@ -89,17 +89,11 @@ All fallback IMAP settings can be updated live in the Receiver Admin UI (no rest
 - **Telegram Alerts**: Enable and configure in the Admin Web UI (Bot Token is encrypted at rest and redacted on `GET`). Triggers immediate alerts on decryption failures / `failed/` objects and alerts after consecutive channel outages (`channel_down_minutes`), with per-event cooldown throttling and zero email content leakage.
 - **Cloudflare Quota Monitoring**: Optionally set `CF_ACCOUNT_ID` and read-only `CF_ANALYTICS_TOKEN` (`Account Analytics: Read`) in `.env` to monitor daily Workers requests and monthly R2 storage / Class A / Class B usage in the Admin UI, with early Telegram alerts when reaching `CF_QUOTA_WARN_PERCENT` (default `80%`).
 
-### LMTP Spam-Filter Recommendations & Tuning
-- **Rate limiting & `LHLO` hostname**:
-  - `LMTP_MIN_INTERVAL_MS` (default `100`ms; `0` disables): Smooths out backlog bursts so the local LMTP server does not hit connection rate limits.
-  - `LMTP_LHLO_HOST` (default `cf-mail-deaddrop.local`): Set to a real FQDN under your domain (e.g., `relay.example.com`) to avoid `HELO_NOT_FQDN` spam scores.
-- **Spam filtering on LMTP**: Because the connecting IP is the local Receiver (`127.0.0.1` or Docker bridge) rather than the original sender's MX IP, disabling **only SPF** is usually not enough:
-  - **Prefer loopback (`127.0.0.1` / `::1`) when possible**: Servers like Stalwart automatically skip IP-based DNSBL lookups for loopback addresses while keeping content, URL/domain DNSBL, and upstream `Received` checks.
-  - **Stalwart `Settings › Spam Filter › DNSBL › Servers` (if not using loopback)**: When connecting from a Docker bridge / RFC 1918 IP (e.g. `192.168.x.x`) or using public DNS resolvers, disable or scope the IP-based blocklists that commonly false-positive on relayed mail — specifically the 4 servers observed in local testing: **Barracuda** (`RBL_BARRACUDA`), **BlocklistDE** (`RBL_BLOCKLISTDE` / `RECEIVED_BLOCKLISTDE`), **SpamCop** (`RBL_SPAMCOP`), and **SEM** (`RBL_SEM`). Keep **Domain/URL** DNSBLs (e.g., SURBL) enabled.
-  - **Disable connection/IP-based checks on the LMTP listener** (or exempt the Receiver's internal IP): SPF, IP-based DNSBL/RBL, rDNS/PTR/FCrDNS, EHLO/LHLO hostname checks (unless `LMTP_LHLO_HOST` is a real FQDN), and greylisting.
-  - **Keep content and cryptographic checks**: DKIM verification remains valid because `X-Relay-Channel` and `X-Relay-ID` are prepended without modifying or re-encoding the original message bytes. Keep Bayes/URL/phishing/attachment/virus filters enabled.
-  - **DMARC note**: DMARC still passes when aligned DKIM is present, though messages without DKIM that relied on SPF alignment may score as failing.
-  - **Minimal exemption tip**: Inspect only the spam-filter **rule names and scores** on a misclassified message to exempt strictly the rules triggered by internal-IP relay delivery.
+### LMTP Tuning & Spam Filtering
+- `LMTP_MIN_INTERVAL_MS` (default `100`ms; `0` disables): Smooths out backlog bursts so the local LMTP server does not hit connection rate limits.
+- `LMTP_LHLO_HOST` (default `cf-mail-deaddrop.local`): Set to a valid, resolvable FQDN under your domain (e.g., `relay.example.com`).
+- `LMTP_DATA_TIMEOUT` (default `120s`): Covers message transfer and synchronous server-side spam/virus scanning during `DATA`.
+- For full vendor-neutral recommendations on keeping spam filtering enabled over LMTP (loopback IP, DNS resolution, DMARC/DKIM/SPF matrix, IP-based DNSBLs, and `X-Relay-Channel` score tuning), see the **[Spam Filter Tuning Guide](./docs/spam-filter.md)**.
 
 ### Offline Emergency Decryption Tools
 If your local NAS/server is temporarily unreachable, you can decrypt `.enc` files downloaded from R2 or your fallback IMAP mailbox using your backed-up `private.pem`:
