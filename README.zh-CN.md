@@ -89,17 +89,11 @@
 - **Telegram 告警**：在管理后台启用并配置（Bot Token 经 AES-256-GCM 加密落盘，GET 接口脱敏）。支持解密失败 / 迁入 `failed/` 即时告警与通道失联超阈值（`channel_down_minutes`）告警，内置冷却节流，绝不泄露邮件正文。
 - **Cloudflare 额度监控**：在 `.env` 中配置 `CF_ACCOUNT_ID` 与只读 `CF_ANALYTICS_TOKEN`（`Account Analytics: Read`），即可在管理后台展示 Workers 今日请求与 R2 存储 / Class A / Class B 月度用量进度条，达到 `CF_QUOTA_WARN_PERCENT`（默认 `80%`）时通过 Telegram 提前告警。
 
-### LMTP 调优与垃圾邮件过滤最小化豁免建议
-- **自我限流与 `LHLO` 主机名**：
-  - `LMTP_MIN_INTERVAL_MS`（默认 `100`ms，设为 `0` 关闭）：在积压邮件集中投递时平滑建连速率，避免触发本地邮件服务器限流。
-  - `LMTP_LHLO_HOST`（默认 `cf-mail-deaddrop.local`）：建议设为自己域名下的合法 FQDN（例如 `relay.example.com`），避免触发 `HELO_NOT_FQDN` 加分。
-- **LMTP 垃圾邮件过滤**：经由 Receiver 通过 LMTP 投递时，连接本地邮件服务器的是 Receiver 的内网 IP（`127.0.0.1` 或 Docker 网桥地址），而非原始发件服务器的公网 MX IP，因此**通常只关闭 SPF 是不够的**：
-  - **优先走回环地址（`127.0.0.1` / `::1`）**：例如 Stalwart 默认会跳过回环地址的 IP 类 DNSBL 查询，同时保留内容、Domain/URL DNSBL 与上游 `Received` 跳点检测。
-  - **Stalwart `Settings › Spam Filter › DNSBL › Servers`（非回环连接时）**：如果 Receiver 经由 Docker 网桥 / RFC 1918 内网 IP（如 `192.168.x.x`）连接，或服务器使用公共 DNS 解析器，建议关闭或限制以下 4 个在实测中最易对中继 IP 误报的 IP 类 DNSBL：**Barracuda**（`RBL_BARRACUDA`）、**BlocklistDE**（`RBL_BLOCKLISTDE` / `RECEIVED_BLOCKLISTDE`）、**SpamCop**（`RBL_SPAMCOP`）、**SEM**（`RBL_SEM`）；同时保留 **Domain/URL** 类 DNSBL（如 SURBL）。
-  - **建议仅针对 LMTP 监听器（或 Receiver 内网 IP）关闭连接/IP 类检查**：SPF、IP 类 DNSBL/RBL、rDNS/PTR/FCrDNS、EHLO/LHLO 主机名校验（若已配置合法 `LMTP_LHLO_HOST` 可保留）、灰名单（Greylisting）。
-  - **建议保留内容与签名检查**：Receiver 直接在头部前置 `X-Relay-Channel` 与 `X-Relay-ID`，不重编码原始邮件字节，因此 **DKIM 验签依然有效**；内容/贝叶斯/URL/钓鱼/附件/病毒扫描均可正常保留。
-  - **DMARC 说明**：含有效且对齐 DKIM 的邮件仍可通过 DMARC；不含 DKIM、原本仅靠 SPF 对齐的邮件在关闭 SPF 后可能会被判 fail 并加分。
-  - **最小化调整技巧**：如遇误进垃圾箱，仅查看该邮件头中垃圾邮件报告的**规则名与分值**，按需精确豁免由内网中继触发的规则即可。
+### LMTP 调优与垃圾邮件过滤
+- `LMTP_MIN_INTERVAL_MS`（默认 `100`ms，设为 `0` 关闭）：在积压邮件集中投递时平滑建连速率，避免触发本地邮件服务器限流。
+- `LMTP_LHLO_HOST`（默认 `cf-mail-deaddrop.local`）：建议设为自己域名下可正确解析的合法 FQDN（例如 `relay.example.com`）。
+- `LMTP_DATA_TIMEOUT`（默认 `120s`）：覆盖 `DATA` 阶段正文传输与服务端同步反垃圾/查毒耗时。
+- 完整的通用 LMTP 垃圾邮件过滤调优说明（开启 spam filter、回环 IP、DNS 解析、DMARC/DKIM/SPF 策略、IP 类 DNSBL 与 `X-Relay-Channel` 调权），请见 **[垃圾邮件过滤调优指南](./docs/spam-filter.zh-CN.md)**。
 
 ### 离线应急解密工具
 当本地 NAS / 服务器临时宕机或无法访问时，可用异地备份的 `private.pem` 直接解密从 R2 或备用 IMAP 邮箱下载的 `.enc` 文件：

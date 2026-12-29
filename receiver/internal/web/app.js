@@ -50,6 +50,42 @@ function formatWorkerEvent(ev) {
   return badge(!!ev.ok, ev.type || "event");
 }
 
+function formatShortId(id) {
+  if (!id || id === "-") return "-";
+  const atIdx = id.lastIndexOf("@");
+  if (atIdx > 0) {
+    const local = id.slice(0, atIdx);
+    const domain = id.slice(atIdx); // includes "@"
+    if (local.length > 6) {
+      return `${local.slice(0, 4)}…${domain}`;
+    }
+    return id;
+  }
+  if (id.length > 14) {
+    return `${id.slice(0, 6)}…${id.slice(-4)}`;
+  }
+  return id;
+}
+
+function copyIdChip(btn) {
+  const fullId = btn.getAttribute("data-full-id") || "";
+  if (!fullId || fullId === "-") return;
+  const orig = btn.getAttribute("data-short-id") || btn.textContent;
+  const flash = () => {
+    btn.textContent = "已复制";
+    btn.classList.add("copied");
+    setTimeout(() => {
+      btn.textContent = orig;
+      btn.classList.remove("copied");
+    }, 1200);
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(fullId).then(flash).catch(() => prompt("复制完整 ID：", fullId));
+  } else {
+    prompt("复制完整 ID：", fullId);
+  }
+}
+
 function renderMergedRecent() {
   const byId = new Map();
   const standalone = [];
@@ -87,22 +123,29 @@ function renderMergedRecent() {
   document.getElementById("recent-body").innerHTML = rows
     .map((row) => {
       const timeStr = row.ts ? formatLocalTime(row.ts) : "-";
+      const shortId = formatShortId(row.id);
+      const idHtml =
+        row.id && row.id !== "-"
+          ? `<button type="button" class="id-chip mono" data-full-id="${escapeHtml(row.id)}" data-short-id="${escapeHtml(shortId)}" title="点击复制完整 ID: ${escapeHtml(row.id)}" onclick="copyIdChip(this)">${escapeHtml(shortId)}</button>`
+          : '<span class="muted">-</span>';
       const workerHtml = row.workerEvents.length
-        ? row.workerEvents
+        ? `<div class="badge-group">${row.workerEvents
             .slice()
             .sort((a, b) => (a.ts || 0) - (b.ts || 0))
             .map(formatWorkerEvent)
-            .join(" ")
+            .join("")}</div>`
         : '<span class="muted">-</span>';
       const localHtml = row.local
-        ? `${badge(row.local.status === "delivered", `${row.local.channel}: ${row.local.status}`)}${row.local.latency_ms != null ? ` <span class="muted">${row.local.latency_ms}ms</span>` : ""}`
+        ? `<div class="badge-group">${badge(row.local.status === "delivered", `${row.local.channel}: ${row.local.status}`)}${row.local.latency_ms != null ? `<span class="muted">${row.local.latency_ms}ms</span>` : ""}</div>`
         : '<span class="muted">-</span>';
       const details = [];
       if (row.local && row.local.error) details.push(`本地: ${row.local.error}`);
       for (const ev of row.workerEvents) {
         if (ev.detail && ev.detail !== "probe") details.push(`Worker: ${ev.detail}`);
       }
-      return `<tr><td>${escapeHtml(timeStr)}</td><td class="mono">${escapeHtml(row.id)}</td><td>${workerHtml}</td><td>${localHtml}</td><td>${escapeHtml(details.join(" | "))}</td></tr>`;
+      const detailText = details.join(" | ");
+      const detailClass = detailText ? "cell-detail" : "cell-detail is-empty";
+      return `<tr><td class="cell-time">${escapeHtml(timeStr)}</td><td class="cell-id">${idHtml}</td><td class="cell-worker" data-label="Worker">${workerHtml}</td><td class="cell-local" data-label="本地">${localHtml}</td><td class="${detailClass}">${escapeHtml(detailText)}</td></tr>`;
     })
     .join("");
 }
