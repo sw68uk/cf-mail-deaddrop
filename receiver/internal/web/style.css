@@ -120,3 +120,78 @@ details.config-collapse > summary::before {
 details.config-collapse[open] > summary::before { content: "▾ "; }
 details.config-collapse[open] > summary { border-bottom: 1px solid var(--border); }
 .config-collapse-body { padding: 16px 16px 0; }
+
+/* Recent delivery table & responsive mobile card layout */
+.recent-table td { vertical-align: top; padding: 8px 10px; }
+.recent-table .cell-time { white-space: nowrap; color: var(--muted); }
+.recent-table .cell-id { white-space: nowrap; }
+.recent-table .cell-detail { word-break: break-word; max-width: 340px; font-size: 0.78rem; color: var(--muted); }
+.badge-group { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+.badge-group .badge { white-space: nowrap; }
+.id-chip {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 0.76rem;
+  line-height: 1.4;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.id-chip:hover { border-color: var(--accent); color: var(--accent); }
+.id-chip.copied { border-color: var(--ok); color: var(--ok); background: rgba(34,197,94,.12); }
+
+@media (max-width: 640px) {
+  body { padding: 12px; }
+}
+
+@media (max-width: 1024px) {
+  .recent-table thead { display: none; }
+  .recent-table, .recent-table tbody { display: block; width: 100%; }
+  .recent-table tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 10px;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .recent-table tr:last-child { border-bottom: 0; }
+  .recent-table td {
+    display: block;
+    border: 0;
+    padding: 0;
+  }
+  .recent-table .cell-time { font-size: 0.78rem; order: 1; }
+  .recent-table .cell-id { order: 2; margin-left: auto; }
+  .recent-table .cell-worker,
+  .recent-table .cell-local {
+    order: 3;
+    flex: 1 1 100%;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .recent-table .cell-worker::before,
+  .recent-table .cell-local::before {
+    content: attr(data-label);
+    font-size: 0.72rem;
+    color: var(--muted);
+    min-width: 44px;
+    flex-shrink: 0;
+  }
+  .recent-table .cell-detail {
+    order: 4;
+    flex: 1 1 100%;
+    max-width: none;
+    padding: 6px 8px;
+    border-radius: 6px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .recent-table .cell-detail.is-empty { display: none; }
+}
