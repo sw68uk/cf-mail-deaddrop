@@ -33,7 +33,7 @@ jobs:
           echo "Checking CodeQL status for commit ${TARGET_SHA}..."
           for i in $(seq 1 30); do
             STATE=$(gh api "repos/${REPO}/actions/runs?head_sha=${TARGET_SHA}&per_page=20" \
-              --jq '[.workflow_runs[] | select(.name == "CodeQL")] | sort_by(.created_at) | last | if . == null then "missing" elif .status != "completed" then "pending" else .conclusion end')
+              --jq '[.workflow_runs[] | select(.path == "dynamic/github-code-scanning/codeql")] | sort_by(.created_at) | last | if . == null then "missing" elif .status != "completed" then "pending" else .conclusion end')
             echo "Attempt ${i}/30: CodeQL=${STATE}"
             case "$STATE" in
               success)
