@@ -413,10 +413,24 @@ async function testTelegram() {
 
 const QUOTA_LABELS = {
   workers_requests_daily: "Workers 今日请求",
-  r2_storage_bytes: "R2 当前存储 (Bytes)",
+  r2_storage_bytes: "R2 当前存储",
   r2_class_a_ops_monthly: "R2 Class A 操作 (本月)",
   r2_class_b_ops_monthly: "R2 Class B 操作 (本月)",
 };
+
+function formatBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return `${n} B`;
+  const units = ["KB", "MB", "GB", "TB", "PB"];
+  let val = n;
+  let idx = -1;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx++;
+  }
+  const str = Number.isInteger(val) ? String(val) : val.toFixed(2).replace(/\.?0+$/, "");
+  return `${str} ${units[idx]}`;
+}
 
 async function loadCFQuota() {
   const el = document.getElementById("cf-quota-body");
@@ -434,7 +448,10 @@ async function loadCFQuota() {
       .map((m) => {
         const pct = Math.min(100, Math.max(0, m.percent || 0));
         const cls = pct >= 90 ? "err" : pct >= 80 ? "warn" : "";
-        return `<div class="quota-item"><div style="display:flex;justify-content:space-between;font-size:0.82rem;"><span>${QUOTA_LABELS[m.name] || m.name}</span><span>${m.used.toLocaleString()} / ${m.limit.toLocaleString()} (${(m.percent || 0).toFixed(1)}%)</span></div><div class="progress"><div class="progress-bar ${cls}" style="width:${pct.toFixed(1)}%"></div></div></div>`;
+        const isBytes = m.name === "r2_storage_bytes";
+        const usedStr = isBytes ? formatBytes(m.used) : m.used.toLocaleString();
+        const limitStr = isBytes ? formatBytes(m.limit) : m.limit.toLocaleString();
+        return `<div class="quota-item"><div style="display:flex;justify-content:space-between;font-size:0.82rem;"><span>${QUOTA_LABELS[m.name] || m.name}</span><span>${usedStr} / ${limitStr} (${(m.percent || 0).toFixed(1)}%)</span></div><div class="progress"><div class="progress-bar ${cls}" style="width:${pct.toFixed(1)}%"></div></div></div>`;
       })
       .join("") + `<div class="muted">更新时间：${formatLocalTime(d.updated_at)}</div>`;
   } catch (e) {
