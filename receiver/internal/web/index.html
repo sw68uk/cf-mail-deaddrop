@@ -23,11 +23,18 @@
 
   <div class="grid">
     <section class="card">
-      <h2>本地投递统计</h2>
+      <h2>投递统计</h2>
+      <div class="stat-group-label">本地统计</div>
       <div class="metrics">
         <div><div class="metric-label">R2 主通道</div><div class="metric-val" id="stat-r2">0</div></div>
         <div><div class="metric-label">IMAP 密文</div><div class="metric-val" id="stat-imap">0</div></div>
         <div><div class="metric-label">IMAP 明文</div><div class="metric-val" id="stat-plain">0</div></div>
+      </div>
+      <div class="stat-group-label" style="margin-top:12px;">Worker 统计</div>
+      <div class="metrics">
+        <div><div class="metric-label">Pending</div><div class="metric-val" id="wstat-pending">-</div></div>
+        <div><div class="metric-label">Relayed</div><div class="metric-val" id="wstat-relayed">-</div></div>
+        <div><div class="metric-label">Failed</div><div class="metric-val" id="wstat-failed">-</div></div>
       </div>
     </section>
 
@@ -46,112 +53,117 @@
   </div>
 
   <section class="card">
+    <h2>最近投递记录（本地 + Worker 合并）</h2>
+    <table>
+      <thead><tr><th>时间</th><th>ID</th><th>Worker 状态</th><th>本地状态</th><th>详情 / 错误</th></tr></thead>
+      <tbody id="recent-body"></tbody>
+    </table>
+  </section>
+
+  <section class="card">
     <h2>Cloudflare 免费版额度监控</h2>
     <div id="cf-quota-body" class="muted">加载中...</div>
   </section>
 
-  <section class="card">
-    <h2>备用 IMAP 通道配置（实时生效） <span id="idle-badge" class="badge">disabled</span></h2>
-    <form id="imap-form" onsubmit="saveIMAP(event)">
-      <div class="row">
-        <label><input type="checkbox" id="imap-enabled" /> 启用备用 IMAP 通道</label>
-        <label><input type="checkbox" id="imap-idle" /> 启用 IDLE 实时推送（RFC 2177）</label>
-        <label><input type="checkbox" id="imap-plain" /> 拉取非加密明文邮件</label>
-        <label><input type="checkbox" id="imap-mark-read" /> 取回后标记已读</label>
-      </div>
-      <div class="row">
-        <label>IMAP 主机<input id="imap-host" placeholder="imap.example.com" /></label>
-        <label>端口<input id="imap-port" type="number" value="993" /></label>
-        <label>用户名<input id="imap-user" /></label>
-        <label>密码 <span id="imap-pass-hint" class="muted"></span><input id="imap-pass" type="password" placeholder="留空保留已保存密码" /></label>
-      </div>
-      <div class="row">
-        <label>轮询间隔（秒）<input id="imap-interval" type="number" value="60" /></label>
-        <label>扫描文件夹（逗号分隔）<input id="imap-folders" placeholder="INBOX,Junk" /></label>
-        <label>允许发件人（留空或 * 全部）<input id="imap-senders" /></label>
-        <label>明文兜底收件人<input id="imap-plain-to" /></label>
-      </div>
-      <div class="row">
-        <label>后置动作
-          <select id="imap-action">
-            <option value="delete">delete（删除并 EXPUNGE）</option>
-            <option value="move">move（移动到归档文件夹）</option>
-            <option value="keep">keep（保留原地）</option>
-          </select>
-        </label>
-        <label>归档文件夹<input id="imap-archive" value="Archive" /></label>
-      </div>
-      <div class="actions">
-        <button type="button" class="secondary" onclick="testIMAP()">测试 IMAP 连接</button>
-        <button type="submit">保存并立即生效</button>
-      </div>
-      <div id="imap-msg" class="muted" style="margin-top:8px;"></div>
-    </form>
-  </section>
+  <details class="config-collapse">
+    <summary>系统配置（点击展开：备用 IMAP / 安全与凭证 / 公钥 / Telegram 告警）</summary>
+    <div class="config-collapse-body">
+      <section class="card">
+        <h2>备用 IMAP 通道配置（实时生效） <span id="idle-badge" class="badge">disabled</span></h2>
+        <form id="imap-form" onsubmit="saveIMAP(event)">
+          <div class="row">
+            <label><input type="checkbox" id="imap-enabled" /> 启用备用 IMAP 通道</label>
+            <label><input type="checkbox" id="imap-idle" /> 启用 IDLE 实时推送（RFC 2177）</label>
+            <label><input type="checkbox" id="imap-plain" /> 拉取非加密明文邮件</label>
+            <label><input type="checkbox" id="imap-mark-read" /> 取回后标记已读</label>
+          </div>
+          <div class="row">
+            <label>IMAP 主机<input id="imap-host" placeholder="imap.example.com" /></label>
+            <label>端口<input id="imap-port" type="number" value="993" /></label>
+            <label>用户名<input id="imap-user" /></label>
+            <label>密码 <span id="imap-pass-hint" class="muted"></span><input id="imap-pass" type="password" placeholder="留空保留已保存密码" /></label>
+          </div>
+          <div class="row">
+            <label>轮询间隔（秒）<input id="imap-interval" type="number" value="60" /></label>
+            <label>扫描文件夹（逗号分隔）<input id="imap-folders" placeholder="INBOX,Junk" /></label>
+            <label>允许发件人（留空或 * 全部）<input id="imap-senders" /></label>
+            <label>明文兜底收件人<input id="imap-plain-to" /></label>
+          </div>
+          <div class="row">
+            <label>后置动作
+              <select id="imap-action">
+                <option value="delete">delete（删除并 EXPUNGE）</option>
+                <option value="move">move（移动到归档文件夹）</option>
+                <option value="keep">keep（保留原地）</option>
+              </select>
+            </label>
+            <label>归档文件夹<input id="imap-archive" value="Archive" /></label>
+          </div>
+          <div class="actions">
+            <button type="button" class="secondary" onclick="testIMAP()">测试 IMAP 连接</button>
+            <button type="submit">保存并立即生效</button>
+          </div>
+          <div id="imap-msg" class="muted" style="margin-top:8px;"></div>
+        </form>
+      </section>
 
-  <div class="grid">
-    <section class="card">
-      <h2>安全与凭证管理</h2>
-      <div class="muted">当前管理员：<strong id="auth-user">-</strong></div>
-      <div class="muted">X-Wake-Secret：<span id="wake-status" class="badge ok">已配置</span> 更新于 <span id="wake-updated">-</span></div>
+      <div class="grid">
+        <section class="card">
+          <h2>安全与凭证管理</h2>
+          <div class="muted">当前管理员：<strong id="auth-user">-</strong></div>
+          <div class="muted">X-Wake-Secret：<span id="wake-status" class="badge ok">已配置</span> 更新于 <span id="wake-updated">-</span></div>
 
-      <h3 style="font-size:0.9rem;margin-top:14px;">修改管理员账号 / 密码</h3>
-      <form onsubmit="updateAdmin(event)">
-        <label>当前密码<input id="adm-cur" type="password" required /></label>
-        <label>新用户名（留空不变）<input id="adm-user" /></label>
-        <label>新密码（留空不变，至少 12 位）<input id="adm-new" type="password" /></label>
-        <button type="submit">更新管理员凭证</button>
-      </form>
+          <h3 style="font-size:0.9rem;margin-top:14px;">修改管理员账号 / 密码</h3>
+          <form onsubmit="updateAdmin(event)">
+            <label>当前密码<input id="adm-cur" type="password" required /></label>
+            <label>新用户名（留空不变）<input id="adm-user" /></label>
+            <label>新密码（留空不变，至少 12 位）<input id="adm-new" type="password" /></label>
+            <button type="submit">更新管理员凭证</button>
+          </form>
 
-      <h3 style="font-size:0.9rem;margin-top:16px;">重新生成 X-Wake-Secret（一次性可见）</h3>
-      <form onsubmit="regenWake(event)">
-        <label>当前管理员密码<input id="wake-cur" type="password" required /></label>
-        <button type="submit" class="danger">重新生成 X-Wake-Secret</button>
-      </form>
-      <div id="wake-once-box" class="secret-box hidden">
-        <div><strong>⚠️ 关闭或刷新页面后将无法再次查看此密钥：</strong></div>
-        <pre id="wake-once-val"></pre>
-        <button type="button" style="margin-top:8px;" onclick="copyText(document.getElementById('wake-once-val').textContent)">一键复制新密钥</button>
-      </div>
-    </section>
+          <h3 style="font-size:0.9rem;margin-top:16px;">重新生成 X-Wake-Secret（一次性可见）</h3>
+          <form onsubmit="regenWake(event)">
+            <label>当前管理员密码<input id="wake-cur" type="password" required /></label>
+            <button type="submit" class="danger">重新生成 X-Wake-Secret</button>
+          </form>
+          <div id="wake-once-box" class="secret-box hidden">
+            <div><strong>⚠️ 关闭或刷新页面后将无法再次查看此密钥：</strong></div>
+            <pre id="wake-once-val"></pre>
+            <button type="button" style="margin-top:8px;" onclick="copyText(document.getElementById('wake-once-val').textContent)">一键复制新密钥</button>
+          </div>
+        </section>
 
-    <section class="card">
-      <h2>Worker 公钥（public.pem）</h2>
-      <textarea id="pub-pem" rows="12" readonly></textarea>
-      <div class="actions">
-        <button onclick="copyText(document.getElementById('pub-pem').value)">一键复制公钥</button>
+        <section class="card">
+          <h2>Worker 公钥（public.pem）</h2>
+          <textarea id="pub-pem" rows="12" readonly></textarea>
+          <div class="actions">
+            <button onclick="copyText(document.getElementById('pub-pem').value)">一键复制公钥</button>
+          </div>
+        </section>
       </div>
-    </section>
-  </div>
 
-  <section class="card">
-    <h2>严重错误告警通知（Telegram Bot）</h2>
-    <form id="tg-form" onsubmit="saveTelegram(event)">
-      <div class="row">
-        <label><input type="checkbox" id="tg-enabled" /> 启用 Telegram 告警</label>
-        <label>Chat ID<input id="tg-chat-id" placeholder="-100123456789" /></label>
-        <label>Bot Token <span id="tg-token-hint" class="muted"></span><input id="tg-token" type="password" placeholder="留空保留已保存 Token" /></label>
-      </div>
-      <div class="row">
-        <label>API Base URL（可选反代）<input id="tg-api-base" placeholder="https://api.telegram.org" /></label>
-        <label>告警冷却（分钟）<input id="tg-cooldown" type="number" value="30" /></label>
-        <label>通道失联阈值（分钟）<input id="tg-down-min" type="number" value="30" /></label>
-      </div>
-      <div class="actions">
-        <button type="button" class="secondary" onclick="testTelegram()">发送测试消息</button>
-        <button type="submit">保存并立即生效</button>
-      </div>
-      <div id="tg-msg" class="muted" style="margin-top:8px;"></div>
-    </form>
-  </section>
-
-  <section class="card">
-    <h2>最近投递记录</h2>
-    <table>
-      <thead><tr><th>时间</th><th>通道</th><th>状态</th><th>耗时(ms)</th><th>ID</th><th>错误</th></tr></thead>
-      <tbody id="recent-body"></tbody>
-    </table>
-  </section>
+      <section class="card">
+        <h2>严重错误告警通知（Telegram Bot）</h2>
+        <form id="tg-form" onsubmit="saveTelegram(event)">
+          <div class="row">
+            <label><input type="checkbox" id="tg-enabled" /> 启用 Telegram 告警</label>
+            <label>Chat ID<input id="tg-chat-id" placeholder="-100123456789" /></label>
+            <label>Bot Token <span id="tg-token-hint" class="muted"></span><input id="tg-token" type="password" placeholder="留空保留已保存 Token" /></label>
+          </div>
+          <div class="row">
+            <label>API Base URL（可选反代）<input id="tg-api-base" placeholder="https://api.telegram.org" /></label>
+            <label>告警冷却（分钟）<input id="tg-cooldown" type="number" value="30" /></label>
+            <label>通道失联阈值（分钟）<input id="tg-down-min" type="number" value="30" /></label>
+          </div>
+          <div class="actions">
+            <button type="button" class="secondary" onclick="testTelegram()">发送测试消息</button>
+            <button type="submit">保存并立即生效</button>
+          </div>
+          <div id="tg-msg" class="muted" style="margin-top:8px;"></div>
+        </form>
+      </section>
+    </div>
+  </details>
 
   <script src="/app.js"></script>
 </body>
