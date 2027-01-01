@@ -74,9 +74,10 @@ Two coordinated channels share the same **RSA-4096 + AES-256-GCM (`MRL1`)** enve
 - **R2 Primary Channel**: Set `R2_POLL_INTERVAL` in `.env` (Go duration format, e.g., `5m`, `15m`, `1h`; default `15m`). The Receiver always pulls once on startup and polls on this interval as a fallback even if doorbell delivery fails.
 - **Fallback IMAP Channel**: Configure **Poll Interval (seconds)** live in the Admin Web UI (applied immediately without restarting). You can also seed it via `IMAP_POLL_INTERVAL_SECONDS` in `.env` before first run (default `300`).
 
-### Worker Debug Panel
+### Worker Debug Panel & One-Click Test Email
 - Set `ENABLE_WEB_UI = "true"` in `wrangler.toml` and redeploy to enable the browser dashboard at `/`. It uses standard HTTP Basic Auth (any username; password is `WORKER_API_TOKEN`).
 - Recommended for production: set `ENABLE_WEB_UI = "false"`. All non-`/api/*` paths return `404`, while `/api/*` remains available for server-side aggregation in the Receiver Admin UI (`Authorization: Bearer <WORKER_API_TOKEN>` only).
+- **One-click test email**: Configure `TEST_EMAIL_FROM`, `TEST_EMAIL_TO`, and optional `TIMEZONE` (IANA name, default `Asia/Shanghai`) under `[vars]` in `wrangler.toml`. If your `[[send_email]]` binding (`OUTBOUND_MAIL`) restricts recipients, list both `FALLBACK_EMAIL` and `TEST_EMAIL_TO` as literal addresses in `allowed_destination_addresses` (or omit the restriction). You can then trigger a test email containing the localized timestamp from either the **Worker Debug Panel** or the **Receiver Admin UI** (`POST /api/send-test-email`, proxied at `POST /api/worker/send-test-email`).
 
 ### Fallback IMAP & `IDLE` Real-Time Push
 All fallback IMAP settings can be updated live in the Receiver Admin UI (no restart required):

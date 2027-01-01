@@ -31,6 +31,7 @@ export function renderDebugUI(): string {
       </label>
       <button onclick="loadStats()">刷新统计</button>
       <button onclick="probeDoorbell()">探测门铃</button>
+      <button onclick="sendTestEmail()">发送测试邮件</button>
     </p>
     <div id="probe-out" class="muted"></div>
   </div>
@@ -70,6 +71,13 @@ export function renderDebugUI(): string {
       const res = await fetch('/api/probe-doorbell', { method: 'POST', headers: authHeaders() });
       const data = await res.json();
       document.getElementById('probe-out').textContent = JSON.stringify(data);
+    }
+    async function sendTestEmail() {
+      const out = document.getElementById('probe-out');
+      out.textContent = '发送测试邮件中...';
+      const res = await fetch('/api/send-test-email', { method: 'POST', headers: authHeaders() });
+      const data = await res.json();
+      out.textContent = JSON.stringify(data);
     }
     loadStats();
   </script>

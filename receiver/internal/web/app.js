@@ -47,6 +47,7 @@ function formatWorkerEvent(ev) {
   }
   if (ev.type === "fallback_relayed") return warnBadge(`已转IMAP${ev.size ? ` (${ev.size}B)` : ""}`);
   if (ev.type === "fallback_alert") return warnBadge("超大告警");
+  if (ev.type === "test_email") return badge(!!ev.ok, ev.ok ? "测试邮件已发" : "测试邮件失败");
   return badge(!!ev.ok, ev.type || "event");
 }
 
@@ -205,6 +206,7 @@ async function loadWorkerStats() {
     if (d.configured === false) {
       document.getElementById("worker-status").textContent = "未配置 WORKER_API_URL / WORKER_API_TOKEN";
       document.getElementById("btn-probe-worker").disabled = true;
+      document.getElementById("btn-test-email").disabled = true;
       document.getElementById("wstat-pending").textContent = "-";
       document.getElementById("wstat-relayed").textContent = "-";
       document.getElementById("wstat-failed").textContent = "-";
@@ -213,6 +215,7 @@ async function loadWorkerStats() {
       return;
     }
     document.getElementById("btn-probe-worker").disabled = false;
+    document.getElementById("btn-test-email").disabled = false;
     const c = d.counts || {};
     document.getElementById("wstat-pending").textContent = c.pending ?? 0;
     document.getElementById("wstat-relayed").textContent = c.relayed ?? 0;
@@ -240,6 +243,19 @@ async function probeWorker() {
   try {
     const d = await api("/api/worker/probe-doorbell", { method: "POST" });
     out.textContent = JSON.stringify(d, null, 2);
+  } catch (e) {
+    out.textContent = e.message;
+  }
+}
+
+async function sendWorkerTestEmail() {
+  const out = document.getElementById("worker-probe-out");
+  out.classList.remove("hidden");
+  out.textContent = "正在发送测试邮件...";
+  try {
+    const d = await api("/api/worker/send-test-email", { method: "POST" });
+    out.textContent = JSON.stringify(d, null, 2);
+    await loadWorkerStats();
   } catch (e) {
     out.textContent = e.message;
   }

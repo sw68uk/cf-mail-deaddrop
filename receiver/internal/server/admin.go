@@ -88,6 +88,7 @@ func (s *AdminServer) routes() {
 	s.mux.HandleFunc("GET /api/diagnostics", s.requireAuth(s.handleDiagnostics))
 	s.mux.HandleFunc("GET /api/worker/stats", s.requireAuth(s.handleWorkerStats))
 	s.mux.HandleFunc("POST /api/worker/probe-doorbell", s.requireAuth(s.handleWorkerProbe))
+	s.mux.HandleFunc("POST /api/worker/send-test-email", s.requireAuth(s.handleWorkerSendTestEmail))
 	s.mux.HandleFunc("GET /api/cf/quota", s.requireAuth(s.handleCFQuota))
 	s.mux.HandleFunc("GET /api/config/imap", s.requireAuth(s.handleGetIMAPConfig))
 	s.mux.HandleFunc("PUT /api/config/imap", s.requireAuth(s.handlePutIMAPConfig))
@@ -344,6 +345,21 @@ func (s *AdminServer) handleWorkerProbe(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	status, body, err := s.proxyWorker(r, http.MethodPost, "/api/probe-doorbell")
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"configured": true, "error": err.Error()})
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(body)
+}
+
+func (s *AdminServer) handleWorkerSendTestEmail(w http.ResponseWriter, r *http.Request) {
+	if !s.workerConfigured() {
+		writeJSON(w, http.StatusOK, map[string]any{"configured": false})
+		return
+	}
+	status, body, err := s.proxyWorker(r, http.MethodPost, "/api/send-test-email")
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"configured": true, "error": err.Error()})
 		return

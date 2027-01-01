@@ -111,7 +111,7 @@ describe("worker handlers", () => {
     try {
       const env: Env = {
         MAIL_BUCKET: bucket,
-        FALLBACK_MAIL: { async send() {} },
+        OUTBOUND_MAIL: { async send() {} },
         RSA_PUBLIC_KEY_PEM: pubPem,
         DOORBELL_URL: "https://doorbell.example.com/hook/wake",
         WAKE_SECRET: "secret-123",
@@ -176,7 +176,7 @@ describe("worker handlers", () => {
 
     const env: Env = {
       MAIL_BUCKET: bucket,
-      FALLBACK_MAIL: {
+      OUTBOUND_MAIL: {
         async send(msg) {
           sent.push(msg);
         },
@@ -227,7 +227,7 @@ describe("worker handlers", () => {
     const { bucket } = createMockR2();
     const baseEnv: Env = {
       MAIL_BUCKET: bucket,
-      FALLBACK_MAIL: { async send() {} },
+      OUTBOUND_MAIL: { async send() {} },
       RSA_PUBLIC_KEY_PEM: pubPem,
       DOORBELL_URL: "https://doorbell.example.com/hook/wake",
     };
@@ -305,7 +305,7 @@ describe("worker handlers", () => {
     try {
       const env: Env = {
         MAIL_BUCKET: bucket,
-        FALLBACK_MAIL: { async send() {} },
+        OUTBOUND_MAIL: { async send() {} },
         RSA_PUBLIC_KEY_PEM: pubPem,
         WORKER_API_TOKEN: "tok-secret",
         DOORBELL_URL: "https://doorbell.example.com/hook/wake",
@@ -343,7 +343,7 @@ describe("worker handlers", () => {
     try {
       const vpcEnv: Env = {
         MAIL_BUCKET: bucket,
-        FALLBACK_MAIL: { async send() {} },
+        OUTBOUND_MAIL: { async send() {} },
         RSA_PUBLIC_KEY_PEM: pubPem,
         WORKER_API_TOKEN: "tok-secret",
         DOORBELL_URL: "http://receiver.internal:8787/hook/wake",
@@ -398,5 +398,74 @@ describe("worker handlers", () => {
       assert.equal(lines[i].length, 76);
     }
     assert.deepEqual(Buffer.from(lines.join(""), "base64"), data);
+  });
+
+  it("fetch() POST /api/send-test-email validates config, sends localized email, and sanitizes errors", async () => {
+    const { bucket } = createMockR2();
+    const sent: Array<{ from: string; to: string; subject: string; text: string }> = [];
+
+    const unconfiguredEnv: Env = {
+      MAIL_BUCKET: bucket,
+      OUTBOUND_MAIL: { async send(m) { sent.push(m); } },
+      RSA_PUBLIC_KEY_PEM: pubPem,
+      WORKER_API_TOKEN: "tok-secret",
+    };
+    const r400 = await handleFetch(
+      new Request("https://worker.example.com/api/send-test-email", {
+        method: "POST",
+        headers: { Authorization: "Bearer tok-secret" },
+      }),
+      unconfiguredEnv,
+    );
+    assert.equal(r400.status, 400);
+    assert.equal(sent.length, 0);
+
+    const okEnv: Env = {
+      ...unconfiguredEnv,
+      TEST_EMAIL_FROM: "test-from@example.com",
+      TEST_EMAIL_TO: "test-to@example.com",
+      TIMEZONE: "Asia/Shanghai",
+    };
+    const r200 = await handleFetch(
+      new Request("https://worker.example.com/api/send-test-email", {
+        method: "POST",
+        headers: { Authorization: "Bearer tok-secret" },
+      }),
+      okEnv,
+    );
+    assert.equal(r200.status, 200);
+    const okData = (await r200.json()) as { ok: boolean; id: string; formatted_time: string };
+    assert.equal(okData.ok, true);
+    assert.match(okData.id, /^test-/);
+    assert.match(okData.formatted_time, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \(Asia\/Shanghai\)$/);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].from, "test-from@example.com");
+    assert.equal(sent[0].to, "test-to@example.com");
+    assert.ok(sent[0].subject.includes(okData.formatted_time));
+    assert.ok(sent[0].text.includes(okData.formatted_time));
+    assert.ok(sent[0].text.includes(okData.id));
+
+    const status = await loadStatus(bucket);
+    assert.equal(status.events[0].type, "test_email");
+    assert.equal(status.events[0].ok, true);
+
+    const failEnv: Env = {
+      ...okEnv,
+      OUTBOUND_MAIL: {
+        async send() {
+          throw new Error("internal smtp stack detail");
+        },
+      },
+    };
+    const r502 = await handleFetch(
+      new Request("https://worker.example.com/api/send-test-email", {
+        method: "POST",
+        headers: { Authorization: "Bearer tok-secret" },
+      }),
+      failEnv,
+    );
+    assert.equal(r502.status, 502);
+    const failText = await r502.text();
+    assert.equal(failText.includes("internal smtp stack detail"), false);
   });
 });

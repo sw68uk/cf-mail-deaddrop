@@ -74,9 +74,10 @@
 - **R2 主通道**：在 `.env` 中通过 `R2_POLL_INTERVAL` 配置（Go duration 格式，例如 `5m`、`15m`、`1h`，默认 `15m`）。无论门铃是否可用，Receiver 都会在启动时立刻拉取一次并按该间隔主动兜底轮询。
 - **备用 IMAP 通道**：在管理后台「备用 IMAP 通道配置」面板中修改 **「轮询间隔（秒）」** 并保存（实时生效，无需重启容器）；首次运行前也可通过 `.env` 的 `IMAP_POLL_INTERVAL_SECONDS` 指定初始值（默认 `300`）。
 
-### Worker 调试面板
+### Worker 调试面板与一键测试邮件
 - 将 `wrangler.toml` 中 `ENABLE_WEB_UI` 设为 `"true"` 并重新部署后，访问 Worker 根路径 `/` 会弹出浏览器原生 Basic Auth 登录框（用户名任意，密码填 `WORKER_API_TOKEN`）。
 - 生产环境建议设为 `"false"`：此时 `/` 及所有非 `/api/*` 路径直接返回 `404`，而 `/api/*` 保持可用供 Receiver 管理后台聚合展示（仅接受 `Authorization: Bearer <WORKER_API_TOKEN>`）。
+- **一键发送测试邮件**：在 `wrangler.toml` 的 `[vars]` 中配置 `TEST_EMAIL_FROM`、`TEST_EMAIL_TO` 和可选的 `TIMEZONE`（IANA 时区名，默认 `Asia/Shanghai`）。如果 `[[send_email]]` 绑定（`OUTBOUND_MAIL`）限制了收件人，请在 `allowed_destination_addresses` 中同时填入 `FALLBACK_EMAIL` 与 `TEST_EMAIL_TO` 的**真实邮箱地址**（或去掉限制）。之后即可在 **Worker 调试面板** 或 **Receiver 管理后台** 一键发送带对应时区时间戳的测试邮件（Worker 接口 `POST /api/send-test-email`，Receiver 代理 `POST /api/worker/send-test-email`）。
 
 ### 备用 IMAP 与 `IDLE` 实时推送
 在 Receiver 管理后台的 **「备用 IMAP 通道配置」** 面板可直接修改并实时生效（无需重启容器）：

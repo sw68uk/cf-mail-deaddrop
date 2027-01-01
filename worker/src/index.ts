@@ -171,7 +171,7 @@ export async function handleScheduled(
         `Size: ${objMeta.size} bytes (limit: ${cfg.fallbackMaxBytes} bytes)`,
         `Uploaded: ${objMeta.uploaded.toISOString()}`,
       ].join("\n");
-      await env.FALLBACK_MAIL.send({
+      await env.OUTBOUND_MAIL.send({
         from: relayFrom,
         to: fallbackTo,
         subject: `[Relay Alert] Oversized pending object [${msgId}]`,
@@ -217,7 +217,7 @@ export async function handleScheduled(
     const encBytes = new Uint8Array(await fullObj.arrayBuffer());
     const filename = `${msgId}.enc`;
 
-    await env.FALLBACK_MAIL.send({
+    await env.OUTBOUND_MAIL.send({
       from: relayFrom,
       to: fallbackTo,
       subject: `Relay [${msgId}]`,
@@ -254,6 +254,20 @@ export async function handleScheduled(
   }
 
   return { relayed, alerted, skipped };
+}
+
+function formatLocalDateTime(tsMs: number, timeZone: string): string {
+  const formatted = new Intl.DateTimeFormat("sv-SE", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  }).format(new Date(tsMs));
+  return `${formatted} (${timeZone})`;
 }
 
 export async function handleFetch(request: Request, env: Env): Promise<Response> {
@@ -334,6 +348,76 @@ export async function handleFetch(request: Request, env: Env): Promise<Response>
       status: 200,
       headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
     });
+  }
+
+  if (url.pathname === "/api/send-test-email" && request.method === "POST") {
+    const testFrom = env.TEST_EMAIL_FROM?.trim() ?? "";
+    const testTo = env.TEST_EMAIL_TO?.trim() ?? "";
+    if (!testFrom || !testTo) {
+      return new Response(
+        JSON.stringify({ ok: false, error: "TEST_EMAIL_FROM and TEST_EMAIL_TO must be configured" }),
+        {
+          status: 400,
+          headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+        },
+      );
+    }
+
+    const ts = Date.now();
+    const testId = `test-${crypto.randomUUID()}`;
+    const formattedTime = formatLocalDateTime(ts, cfg.timeZone);
+    const subject = `[cf-mail-deaddrop Test] ${formattedTime}`;
+    const text = [
+      "This is an automated test email sent from cf-mail-deaddrop Worker.",
+      "",
+      `Sent At: ${formattedTime}`,
+      `Test ID: ${testId}`,
+    ].join("\n");
+
+    try {
+      await env.OUTBOUND_MAIL.send({
+        from: testFrom,
+        to: testTo,
+        subject,
+        text,
+      });
+      await appendEvent(env.MAIL_BUCKET, {
+        ts,
+        type: "test_email",
+        id: testId,
+        ok: true,
+        detail: formattedTime,
+      });
+      console.log(`test email sent id=${testId} at=${formattedTime}`);
+      return new Response(
+        JSON.stringify({ ok: true, id: testId, sent_at: ts, formatted_time: formattedTime }),
+        {
+          status: 200,
+          headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+        },
+      );
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      console.warn(`test email failed id=${testId} err=${errMsg}`);
+      try {
+        await appendEvent(env.MAIL_BUCKET, {
+          ts,
+          type: "test_email",
+          id: testId,
+          ok: false,
+          detail: "send test email failed",
+        });
+      } catch {
+        // Silent failure by design
+      }
+      return new Response(
+        JSON.stringify({ ok: false, id: testId, error: "send test email failed" }),
+        {
+          status: 502,
+          headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+        },
+      );
+    }
   }
 
   if (isApi) {

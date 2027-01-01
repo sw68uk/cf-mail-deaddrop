@@ -12,11 +12,11 @@ enabled = true
 binding = "MAIL_BUCKET"
 bucket_name = "mail-deaddrop"
 
-# Cloudflare Email Routing send_email binding for fallback relay and alerts
+# Cloudflare Email Routing send_email binding for fallback relay, alerts, and test emails
 [[send_email]]
-name = "FALLBACK_MAIL"
-# Optionally restrict destination_address to your fallback IMAP inbox:
-# destination_address = "fallback@example.com"
+name = "OUTBOUND_MAIL"
+# Optionally restrict allowed recipients (use real email addresses, not var names):
+# allowed_destination_addresses = ["fallback@example.com", "you@yourdomain.com"]
 
 # Cron trigger for checking overdue pending objects
 [triggers]
@@ -41,6 +41,11 @@ FALLBACK_DELAY_MINUTES = "20"
 FALLBACK_MAX_BYTES = "15728640" # 15 MiB
 FALLBACK_BATCH_LIMIT = "5"
 ENABLE_WEB_UI = "false"
+# Preconfigured sender/recipient for one-click test email (POST /api/send-test-email)
+TEST_EMAIL_FROM = "test-relay@yourdomain.com"
+TEST_EMAIL_TO = "you@yourdomain.com"
+# IANA timezone used in test email subject & body (default: Asia/Shanghai)
+TIMEZONE = "Asia/Shanghai"
 
 # Configure ALL secrets via `wrangler secret put <NAME>`:
 #   wrangler secret put RSA_PUBLIC_KEY_PEM

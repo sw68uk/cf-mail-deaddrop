@@ -70,7 +70,7 @@ export type DoorbellMode = "public" | "vpc";
 
 export interface Env {
   MAIL_BUCKET: R2BucketLike;
-  FALLBACK_MAIL: SendEmailBindingLike;
+  OUTBOUND_MAIL: SendEmailBindingLike;
   RSA_PUBLIC_KEY_PEM: string;
   WORKER_API_TOKEN?: string;
   DOORBELL_URL?: string;
@@ -84,9 +84,12 @@ export interface Env {
   FALLBACK_MAX_BYTES?: string;
   FALLBACK_BATCH_LIMIT?: string;
   ENABLE_WEB_UI?: string;
+  TEST_EMAIL_FROM?: string;
+  TEST_EMAIL_TO?: string;
+  TIMEZONE?: string;
 }
 
-export type EventType = "email_received" | "doorbell" | "fallback_relayed" | "fallback_alert" | "error";
+export type EventType = "email_received" | "doorbell" | "fallback_relayed" | "fallback_alert" | "test_email" | "error";
 
 export interface RelayEvent {
   ts: number;
